@@ -117,3 +117,16 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); }
 .cat-list select { width: auto; flex: 1; min-width: 120px; }
 
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 10px; z-index: 50; max-width: calc(100vw - 32px); box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+
+/* ricette */
+.badge.recipe { background: var(--accent); color: var(--accent-text); }
+.recipe-box { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+.recipe-box h3 { font-size: 1.05rem; margin: 0 0 6px; }
+.recipe-info { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .88rem; }
+.recipe-info b { color: var(--muted); font-weight: 600; }
+.ingredients { list-style: none; padding: 0; margin: 4px 0; }
+.ingredients li label { display: flex; gap: 8px; align-items: baseline; margin: 4px 0; color: var(--text); font-size: .95rem; }
+.ingredients input { width: auto; margin: 0; }
+.ingredients input:checked + * , .ingredients label:has(input:checked) { text-decoration: line-through; color: var(--muted); }
+.steps { padding-left: 20px; margin: 4px 0; }
+.steps li { margin: 6px 0; }

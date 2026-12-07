@@ -5,7 +5,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 
 const cfg = window.ALBO_CONFIG || {};
 const $ = (s, el = document) => el.querySelector(s);
-const ITEM_COLS = 'id,url,title,description,note,author,source,image_url,image_path,category_id,category_locked,topics,status,status_note,created_at';
+const ITEM_COLS = 'id,url,title,description,note,author,source,image_url,image_path,category_id,category_locked,topics,recipe,status,status_note,created_at';
 const BUCKET = 'anteprime';
 
 const SOURCE_LABEL = {
@@ -87,6 +87,7 @@ export function detectSource(url) {
 }
 
 const fmtDate = (d) => new Date(d).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: 'numeric' });
+const isRecipeCat = (id) => (state.categories.find((c) => c.id === id)?.name || '').toLowerCase().trim() === 'ricette';
 const catName = (id) => state.categories.find((c) => c.id === id)?.name || 'Senza categoria';
 
 // ---------- dati ----------
@@ -213,7 +214,7 @@ function cardHtml(i) {
   return `<article class="card" data-id="${i.id}" tabindex="0">
     <div class="thumb src-${esc(i.source)}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}<span class="thumb-label">${esc(SOURCE_LABEL[i.source] || i.source)}</span></div>
     <div class="card-body">
-      <div class="card-meta"><span class="badge">${esc(SOURCE_LABEL[i.source] || i.source)}</span><span class="cat">${esc(catName(i.category_id))}</span></div>
+      <div class="card-meta"><span class="badge">${esc(SOURCE_LABEL[i.source] || i.source)}</span><span class="cat">${esc(catName(i.category_id))}</span>${i.recipe ? '<span class="badge recipe">Ricetta</span>' : ''}</div>
       <h3>${esc(i.title || i.url || 'Senza titolo')}</h3>
       <div class="card-foot">${pending ? '<em>Analisi in corso…</em>' : esc(i.author || '')}<span>${fmtDate(i.created_at)}</span></div>
     </div>
@@ -235,6 +236,24 @@ function findItem(id) {
   return state.all.find((x) => x.id === id) || state.results?.find((x) => x.id === id);
 }
 
+function recipeHtml(i) {
+  const r = i.recipe;
+  if (!r) return '';
+  const info = [
+    r.porzioni && ['Porzioni', r.porzioni],
+    r.tempo_preparazione && ['Preparazione', r.tempo_preparazione],
+    r.tempo_cottura && ['Cottura', r.tempo_cottura],
+    r.tempo_totale && ['Totale', r.tempo_totale],
+  ].filter(Boolean);
+  return `<section class="recipe-box">
+    <h3>${esc(r.nome || 'Ricetta')}</h3>
+    ${info.length ? `<div class="recipe-info">${info.map(([k, v]) => `<span><b>${esc(k)}</b> ${esc(v)}</span>`).join('')}</div>` : ''}
+    ${r.ingredienti?.length ? `<h4>Ingredienti</h4><ul class="ingredients">${r.ingredienti.map((x) => `<li><label><input type="checkbox"> ${esc(x)}</label></li>`).join('')}</ul>` : ''}
+    ${r.passaggi?.length ? `<h4>Procedimento</h4><ol class="steps">${r.passaggi.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
+    <p class="muted small">${r.fonte === 'sito' ? 'Ricetta letta dal sito.' : 'Ricetta estratta dal testo del post con l'IA: controlla le quantità.'}</p>
+  </section>`;
+}
+
 async function openItem(id) {
   const i = findItem(id);
   if (!i) return;
@@ -251,11 +270,13 @@ async function openItem(id) {
     ${i.url ? `<p><a class="btn primary" href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">Apri l'originale ↗</a></p>` : ''}
     <label>Categoria <select id="item-cat">${opts}</select></label>
     ${i.category_locked ? '<p class="muted small">Categoria scelta a mano: l\'app non la cambierà.</p>' : ''}
+    ${recipeHtml(i)}
     ${i.description ? `<h4>Didascalia / descrizione</h4><p class="desc">${esc(i.description)}</p>` : ''}
     ${i.topics ? `<p class="muted small">Argomenti: ${esc(i.topics)}</p>` : ''}
     <label>Note<textarea id="item-note" rows="3">${esc(i.note || '')}</textarea></label>
     <div class="row wrap">
       <button class="btn" id="item-save-note" type="button">Salva nota</button>
+      ${isRecipeCat(i.category_id) && !i.recipe ? '<button class="btn" id="item-recipe" type="button">Estrai ricetta</button>' : ''}
       <button class="btn" id="item-reprocess" type="button">Rianalizza</button>
       <button class="btn danger" id="item-delete" type="button">Elimina</button>
     </div>`;
@@ -267,6 +288,7 @@ async function openItem(id) {
     const { error } = await state.sb.from('items').update({ category_id, category_locked: true }).eq('id', i.id);
     if (error) return toast('Errore: ' + error.message);
     toast('Spostato in “' + catName(category_id) + '”');
+    if (isRecipeCat(category_id) && !i.recipe) { toast('Estraggo la ricetta…', 8000); try { await processItem(i.id, { recat: true }); } catch { /* */ } }
     await refresh(); openItem(i.id);
   };
   $('#item-save-note').onclick = async () => {
@@ -275,6 +297,11 @@ async function openItem(id) {
     if (error) return toast('Errore: ' + error.message);
     toast('Nota salvata');
     if (!i.category_locked) { try { await processItem(i.id, { recat: true }); } catch { /* resta la categoria attuale */ } }
+    await refresh(); openItem(i.id);
+  };
+  if ($('#item-recipe')) $('#item-recipe').onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = 'Estrazione…';
+    try { await processItem(i.id, { recat: true }); } catch (err) { toast('Non riuscito: ' + (err.message || err)); }
     await refresh(); openItem(i.id);
   };
   $('#item-reprocess').onclick = async (e) => {
@@ -368,7 +395,7 @@ async function handleShare(share) {
     await signImages([res.item]);
     $('#share-status').textContent = res.existing ? 'Era già in Albo ✓'
       : res.warning ? res.warning
-      : `Salvato ✓${res.category ? ' in “' + res.category + '”' : ''}`;
+      : `Salvato ✓${res.category ? ' in “' + res.category + '”' : ''}${res.item.recipe ? ` · ricetta con ${res.item.recipe.ingredienti.length} ingredienti` : ''}`;
     await loadCategories().catch(() => {});
     $('#share-card').innerHTML = smallCardHtml(res.item, res.category);
     const form = $('#share-note-form');

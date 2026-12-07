@@ -1,6 +1,6 @@
 // Rende Albo installabile e fa aprire subito l'interfaccia.
 // I dati arrivano sempre freschi da Supabase: qui si conservano solo i file dell'app.
-const CACHE = 'albo-v1';
+const CACHE = 'albo-v2';
 const FILES = ['./', './index.html', './style.css', './app.js', './config.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
