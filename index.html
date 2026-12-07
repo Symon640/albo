@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2f5d50">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Albo</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Configurazione mancante -->
+  <section id="view-setup" class="center-view" hidden>
+    <div class="panel">
+      <h1 class="brand">Albo</h1>
+      <p>L'app non è ancora collegata a Supabase.</p>
+      <p class="muted">Apri il file <code>config.js</code> e inserisci l'indirizzo del progetto e la chiave pubblica, come spiegato nelle istruzioni.</p>
+    </div>
+  </section>
+
+  <!-- Accesso -->
+  <section id="view-login" class="center-view" hidden>
+    <form id="login-form" class="panel">
+      <h1 class="brand">Albo</h1>
+      <p class="muted">Il tuo archivio personale. Accedi per continuare.</p>
+      <label>Email<input type="email" name="email" autocomplete="username" required></label>
+      <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+      <button class="btn primary" type="submit">Accedi</button>
+      <p id="login-error" class="error" hidden></p>
+    </form>
+  </section>
+
+  <!-- Salvataggio da "Condividi" -->
+  <section id="view-share" class="center-view" hidden>
+    <div class="panel share-panel">
+      <h1 class="brand small">Albo</h1>
+      <p id="share-status" class="share-status">Salvataggio in corso…</p>
+      <div id="share-card"></div>
+      <form id="share-note-form" hidden>
+        <label>Aggiungi una nota (facoltativa)
+          <textarea name="note" rows="3" placeholder="Es. ricetta da provare, idea per il lavoro…"></textarea>
+        </label>
+        <button class="btn" type="submit">Salva nota</button>
+      </form>
+      <div class="row">
+        <button id="share-open" class="btn primary" type="button">Apri Albo</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- App principale -->
+  <section id="view-main" hidden>
+    <header class="topbar">
+      <div class="topbar-row">
+        <h1 class="brand">Albo</h1>
+        <div class="actions">
+          <button id="btn-add" class="btn primary" type="button">+ Aggiungi</button>
+          <button id="btn-cats" class="btn" type="button" title="Gestisci categorie">Categorie</button>
+          <button id="btn-logout" class="btn ghost" type="button" title="Esci">Esci</button>
+        </div>
+      </div>
+      <div class="search-row">
+        <input id="search" type="search" placeholder="Cerca per parola, argomento, autore…" autocomplete="off">
+        <select id="filter-source" aria-label="Filtra per fonte">
+          <option value="">Tutte le fonti</option>
+          <option value="instagram">Instagram</option>
+          <option value="tiktok">TikTok</option>
+          <option value="youtube">YouTube</option>
+          <option value="facebook">Facebook</option>
+          <option value="x">X / Twitter</option>
+          <option value="pinterest">Pinterest</option>
+          <option value="web">Siti web</option>
+          <option value="nota">Note</option>
+        </select>
+      </div>
+      <nav id="cat-chips" class="chips" aria-label="Categorie"></nav>
+    </header>
+    <main>
+      <p id="list-info" class="muted list-info"></p>
+      <div id="list" class="grid"></div>
+    </main>
+  </section>
+
+  <!-- Aggiungi -->
+  <dialog id="dlg-add">
+    <form id="add-form" method="dialog">
+      <h2>Aggiungi a Albo</h2>
+      <label>Link (facoltativo)
+        <input name="url" type="text" inputmode="url" placeholder="Incolla qui un link">
+      </label>
+      <label>Nota
+        <textarea name="note" rows="4" placeholder="Scrivi una nota o un commento"></textarea>
+      </label>
+      <p class="muted small">Serve almeno un link o una nota.</p>
+      <div class="row end">
+        <button class="btn ghost" type="button" data-close>Annulla</button>
+        <button class="btn primary" type="submit" value="ok">Salva</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Scheda contenuto -->
+  <dialog id="dlg-item" class="wide">
+    <div id="item-body"></div>
+  </dialog>
+
+  <!-- Categorie -->
+  <dialog id="dlg-cats" class="wide">
+    <div class="dlg-head">
+      <h2>Categorie</h2>
+      <button class="btn ghost" type="button" data-close>Chiudi</button>
+    </div>
+    <form id="new-cat-form" class="row">
+      <input name="name" placeholder="Nuova categoria" required>
+      <button class="btn" type="submit">Crea</button>
+    </form>
+    <ul id="cat-list" class="cat-list"></ul>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="config.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
