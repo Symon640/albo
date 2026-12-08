@@ -250,7 +250,7 @@ function recipeHtml(i) {
     ${info.length ? `<div class="recipe-info">${info.map(([k, v]) => `<span><b>${esc(k)}</b> ${esc(v)}</span>`).join('')}</div>` : ''}
     ${r.ingredienti?.length ? `<h4>Ingredienti</h4><ul class="ingredients">${r.ingredienti.map((x) => `<li><label><input type="checkbox"> ${esc(x)}</label></li>`).join('')}</ul>` : ''}
     ${r.passaggi?.length ? `<h4>Procedimento</h4><ol class="steps">${r.passaggi.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
-    <p class="muted small">${r.fonte === 'sito' ? 'Ricetta letta dal sito.' : 'Ricetta estratta dal testo del post con l'IA: controlla le quantità.'}</p>
+    <p class="muted small">${r.fonte === 'sito' ? 'Ricetta letta dal sito.' : 'Ricetta estratta dal testo del post con l’IA: controlla le quantità.'}</p>
   </section>`;
 }
 
