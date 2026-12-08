@@ -89,6 +89,38 @@ export function detectSource(url) {
 
 const fmtDate = (d) => new Date(d).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: 'numeric' });
 const isRecipeCat = (id) => (state.categories.find((c) => c.id === id)?.name || '').toLowerCase().trim() === 'ricette';
+// Icone (disegnate a linee, stile Lucide)
+const ICONS = {
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  camera: '<rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r=".6" fill="currentColor"/>',
+  music: '<path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/>',
+  play: '<rect x="2" y="5" width="20" height="14" rx="4"/><path d="m10 9 5 3-5 3z" fill="currentColor"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  note: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
+  pin: '<path d="M12 17v5M5 17h14l-2-4V6a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v7z"/>',
+  hash: '<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>',
+  chef: '<path d="M6 13.9A4 4 0 0 1 7 6a5 5 0 0 1 10 0 4 4 0 0 1 1 7.9V20H6z"/><path d="M6 17h12"/>',
+  save: '<path d="M5 3h11l3 3v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v5h8M7 21v-7h10v7"/>',
+  scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 9h10M7 13h10M7 17h6"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+};
+const icon = (n) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+const SOURCE_ICON = { instagram: 'camera', tiktok: 'music', youtube: 'play', facebook: 'globe', x: 'hash', pinterest: 'pin', web: 'globe', nota: 'note', immagine: 'image' };
+
+// Ogni categoria ha una tinta stabile, ricavata dal nome (uguale su tutti i dispositivi).
+const HUES = [12, 32, 45, 150, 172, 195, 215, 240, 265, 300, 330, 95];
+const FIXED_HUES = { ricette: 150, 'intelligenza artificiale': 255, fitness: 12, viaggi: 195, tecnologia: 215, moda: 330 };
+export function catHue(name) {
+  const k = (name || '').toLowerCase().trim();
+  if (k in FIXED_HUES) return FIXED_HUES[k];
+  let h = 0;
+  for (const ch of k) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return HUES[h % HUES.length];
+}
+
 const catName = (id) => state.categories.find((c) => c.id === id)?.name || 'Senza categoria';
 
 // ---------- dati ----------
@@ -319,22 +351,21 @@ function visibleItems() {
 }
 
 function render() {
-  // chip delle categorie con conteggi
+  // chip delle categorie con conteggi e colore
   const counts = new Map();
   let none = 0;
   for (const i of state.all) i.category_id ? counts.set(i.category_id, (counts.get(i.category_id) || 0) + 1) : none++;
-  const chip = (id, label, n) =>
-    `<button class="chip ${state.filterCat === id ? 'active' : ''}" data-cat="${id ?? ''}">${esc(label)}${n != null ? ` <span>${n}</span>` : ''}</button>`;
+  const chip = (id, label, n, hue, extra = '') =>
+    `<button class="chip ${extra} ${state.filterCat === id ? 'active' : ''}" data-cat="${id ?? ''}" style="--hue:${hue}" aria-pressed="${state.filterCat === id}">` +
+    `${extra === 'all' ? '' : '<span class="dot"></span>'}${esc(label)}<span class="count">${n}</span></button>`;
   $('#cat-chips').innerHTML =
-    chip(null, 'Tutte', state.all.length) +
-    state.categories.map((c) => chip(c.id, c.name, counts.get(c.id) || 0)).join('') +
-    (none ? chip('none', 'Senza categoria', none) : '');
+    chip(null, 'Tutte', state.all.length, 0, 'all') +
+    state.categories.map((c) => chip(c.id, c.name, counts.get(c.id) || 0, catHue(c.name))).join('') +
+    (none ? chip('none', 'Senza categoria', none, 220) : '');
 
   const items = visibleItems();
-  $('#list-info').textContent = state.results
-    ? `${items.length} risultat${items.length === 1 ? 'o' : 'i'} per “${state.query.trim()}”`
-    : (state.all.length ? '' : 'Ancora nessun contenuto. Usa “+ Aggiungi” oppure il menu Condividi del telefono.');
-  $('#list').innerHTML = items.map(cardHtml).join('');
+  $('#list-info').textContent = state.results ? `${items.length} risultat${items.length === 1 ? 'o' : 'i'} per “${state.query.trim()}”` : '';
+  $('#list').innerHTML = items.length ? items.map(cardHtml).join('') : emptyHtml();
   signImages(items).then(() => {
     for (const el of document.querySelectorAll('#list .card')) {
       const it = items.find((x) => x.id === el.dataset.id);
@@ -345,15 +376,51 @@ function render() {
   });
 }
 
+function emptyHtml() {
+  const filtered = state.results || state.filterCat !== null || state.filterSource;
+  return `<div class="empty-state">
+    <div class="stack" aria-hidden="true"><span></span><span></span><span></span></div>
+    <h3>${filtered ? 'Nessun risultato' : 'Il tuo Albo è pronto'}</h3>
+    <p class="muted">${filtered
+      ? 'Prova con un’altra parola o togli i filtri.'
+      : 'Salva un post dal menu Condividi del telefono, oppure aggiungi un link, una nota o un’immagine.'}</p>
+  </div>`;
+}
+
+const catPill = (id, name) => {
+  const n = name || catName(id);
+  return id || name ? `<span class="pill" style="--hue:${catHue(n)}">${esc(n)}</span>` : '<span class="pill none">Senza categoria</span>';
+};
+const srcBadge = (s) => `<span class="src-badge">${icon(SOURCE_ICON[s] || 'globe')}<span class="label">${esc(SOURCE_LABEL[s] || s)}</span></span>`;
+const titleOf = (i) => i.title || i.url || (i.source === 'immagine' ? 'Immagine' : 'Senza titolo');
+
 function cardHtml(i) {
   const src = imgFor(i);
   const pending = i.status === 'in_attesa';
-  return `<article class="card" data-id="${i.id}" tabindex="0">
-    <div class="thumb src-${esc(i.source)}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}<span class="thumb-label">${esc(SOURCE_LABEL[i.source] || i.source)}</span></div>
+  const hue = i.category_id ? catHue(catName(i.category_id)) : 220;
+  const foot = `<div class="card-foot">${pending ? '<em>Analisi in corso…</em>' : `<span>${esc(i.author || '')}</span>`}<span>${fmtDate(i.created_at)}</span></div>`;
+  const recipe = i.recipe ? `<span class="recipe-flag">${icon('chef')}Ricetta</span>` : '';
+  if (!src) {
+    // senza immagine: foglietto colorato con l'inizio del testo
+    // il testo sotto il titolo, senza ripetere la prima riga se è uguale al titolo
+    let text = i.note || i.description || '';
+    if (i.title && text.trim().startsWith(i.title.trim())) text = text.trim().slice(i.title.trim().length).trim();
+    return `<article class="card note-card" data-id="${i.id}" tabindex="0" style="--hue:${hue}">
+      <div class="card-body">
+        <span class="src-inline">${icon(SOURCE_ICON[i.source] || 'globe')}${esc(SOURCE_LABEL[i.source] || i.source)}</span>
+        <h3>${esc(titleOf(i))}</h3>
+        ${text ? `<p class="note-text">${esc(text)}</p>` : ''}
+        <div class="row" style="margin:6px 0 10px">${catPill(i.category_id)}${i.recipe ? '<span class="pill" style="--hue:150">Ricetta</span>' : ''}</div>
+        ${foot}
+      </div>
+    </article>`;
+  }
+  return `<article class="card" data-id="${i.id}" tabindex="0" style="--hue:${hue}">
+    <div class="thumb"><img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('empty');this.outerHTML='${icon(SOURCE_ICON[i.source] || 'globe').replace(/"/g, '&quot;')}'">${srcBadge(i.source)}${recipe}</div>
     <div class="card-body">
-      <div class="card-meta"><span class="badge">${esc(SOURCE_LABEL[i.source] || i.source)}</span><span class="cat">${esc(catName(i.category_id))}</span>${i.recipe ? '<span class="badge recipe">Ricetta</span>' : ''}</div>
-      <h3>${esc(i.title || i.url || (i.source === 'immagine' ? 'Immagine' : 'Senza titolo'))}</h3>
-      <div class="card-foot">${pending ? '<em>Analisi in corso…</em>' : esc(i.author || '')}<span>${fmtDate(i.created_at)}</span></div>
+      ${catPill(i.category_id)}
+      <h3>${esc(titleOf(i))}</h3>
+      ${foot}
     </div>
   </article>`;
 }
@@ -362,8 +429,8 @@ function smallCardHtml(i, category) {
   const src = imgFor(i);
   return `<div class="mini">
     ${src ? `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
-    <div><strong>${esc(i.title || i.url || (i.source === 'immagine' ? 'Immagine' : 'Senza titolo'))}</strong>
-    <div class="muted small">${esc(SOURCE_LABEL[i.source] || i.source)} · ${esc(category || catName(i.category_id))}</div></div>
+    <div><strong>${esc(titleOf(i))}</strong>
+    <div class="row" style="margin:6px 0 0">${catPill(i.category_id, category)}</div></div>
   </div>`;
 }
 
@@ -384,10 +451,10 @@ function recipeHtml(i) {
   ].filter(Boolean);
   return `<section class="recipe-box">
     <h3>${esc(r.nome || 'Ricetta')}</h3>
-    ${info.length ? `<div class="recipe-info">${info.map(([k, v]) => `<span><b>${esc(k)}</b> ${esc(v)}</span>`).join('')}</div>` : ''}
-    ${r.ingredienti?.length ? `<h4>Ingredienti</h4><ul class="ingredients">${r.ingredienti.map((x) => `<li><label><input type="checkbox"> ${esc(x)}</label></li>`).join('')}</ul>` : ''}
+    ${info.length ? `<div class="recipe-info">${info.map(([k, v]) => `<span><b>${esc(k)}</b>${esc(v)}</span>`).join('')}</div>` : ''}
+    ${r.ingredienti?.length ? `<h4>Ingredienti</h4><ul class="ingredients">${r.ingredienti.map((x) => `<li><label><input type="checkbox"> <span>${esc(x)}</span></label></li>`).join('')}</ul>` : ''}
     ${r.passaggi?.length ? `<h4>Procedimento</h4><ol class="steps">${r.passaggi.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
-    <p class="muted small">${r.fonte === 'sito' ? 'Ricetta letta dal sito.' : 'Ricetta estratta dal testo del post con l’IA: controlla le quantità.'}</p>
+    <p class="muted small">${r.fonte === 'sito' ? 'Ricetta letta dal sito.' : 'Ricetta estratta dal testo con l’IA: controlla le quantità.'}</p>
   </section>`;
 }
 
@@ -396,28 +463,35 @@ async function openItem(id) {
   if (!i) return;
   await signImages([i]);
   const src = imgFor(i);
+  const hue = i.category_id ? catHue(catName(i.category_id)) : 220;
   const opts = ['<option value="">Senza categoria</option>']
     .concat(state.categories.map((c) => `<option value="${c.id}" ${c.id === i.category_id ? 'selected' : ''}>${esc(c.name)}</option>`)).join('');
+  const topics = (i.topics || '').split(',').map((t) => t.trim()).filter(Boolean);
   $('#item-body').innerHTML = `
-    <div class="dlg-head"><span class="badge">${esc(SOURCE_LABEL[i.source] || i.source)}</span><button class="btn ghost" data-close type="button">Chiudi</button></div>
-    ${src ? `<img class="detail-img" src="${esc(src)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
-    <h2>${esc(i.title || i.url || (i.source === 'immagine' ? 'Immagine' : 'Senza titolo'))}</h2>
-    <p class="muted small">${[i.author, 'salvato il ' + fmtDate(i.created_at)].filter(Boolean).map(esc).join(' · ')}</p>
+    <div class="dlg-head">
+      <span class="pill" style="--hue:${hue}">${esc(SOURCE_LABEL[i.source] || i.source)}</span>
+      <button class="icon-btn" data-close type="button" aria-label="Chiudi">${icon('x')}</button>
+    </div>
+    ${src ? `<div class="detail-hero" style="--hue:${hue}"><img src="${esc(src)}" alt="" referrerpolicy="no-referrer" onerror="this.parentNode.remove()"></div>` : ''}
+    <h2 class="detail-title">${esc(titleOf(i))}</h2>
+    <div class="detail-meta">${catPill(i.category_id)}${i.author ? `<span>${esc(i.author)}</span>·` : ''}<span>salvato il ${fmtDate(i.created_at)}</span></div>
     ${i.status_note ? `<p class="warn">${esc(i.status_note)}</p>` : ''}
-    ${i.url ? `<p><a class="btn primary" href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">Apri l'originale ↗</a></p>` : ''}
-    <label>Categoria <select id="item-cat">${opts}</select></label>
-    ${i.category_locked ? '<p class="muted small">Categoria scelta a mano: l\'app non la cambierà.</p>' : ''}
+    ${i.url ? `<a class="btn primary block" href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Apri l'originale</a>` : ''}
     ${recipeHtml(i)}
-    ${i.description ? `<h4>Didascalia / descrizione</h4><p class="desc">${esc(i.description)}</p>` : ''}
-    ${i.ocr_text ? `<h4>Testo nell'immagine</h4><p class="desc">${esc(i.ocr_text)}</p>` : ''}
-    ${i.topics ? `<p class="muted small">Argomenti: ${esc(i.topics)}</p>` : ''}
-    <label>Note<textarea id="item-note" rows="3">${esc(i.note || '')}</textarea></label>
-    <div class="row wrap">
-      <button class="btn" id="item-save-note" type="button">Salva nota</button>
-      ${isRecipeCat(i.category_id) && !i.recipe ? '<button class="btn" id="item-recipe" type="button">Estrai ricetta</button>' : ''}
-      ${i.image_path ? `<button class="btn" id="item-ocr" type="button">${i.ocr_text == null ? 'Leggi testo' : 'Rileggi testo'}</button>` : ''}
-      <button class="btn" id="item-reprocess" type="button">Rianalizza</button>
-      <button class="btn danger" id="item-delete" type="button">Elimina</button>
+    ${i.description ? `<div class="section"><h4>Didascalia / descrizione</h4><p class="desc">${esc(i.description)}</p></div>` : ''}
+    ${i.ocr_text ? `<div class="section"><h4>Testo nell'immagine</h4><p class="desc">${esc(i.ocr_text)}</p></div>` : ''}
+    ${topics.length ? `<div class="section"><h4>Argomenti</h4><div class="topics">${topics.map((t) => `<span>${esc(t)}</span>`).join('')}</div></div>` : ''}
+    <div class="section">
+      <label class="field">Categoria <select id="item-cat">${opts}</select></label>
+      ${i.category_locked ? '<p class="muted small" style="margin-top:-6px">Scelta a mano: Albo non la cambierà.</p>' : ''}
+      <label class="field">Note<textarea id="item-note" rows="3" placeholder="Aggiungi un appunto, o incolla una ricetta da un commento">${esc(i.note || '')}</textarea></label>
+    </div>
+    <div class="detail-actions">
+      <button class="btn" id="item-save-note" type="button">${icon('save')}Salva nota</button>
+      ${isRecipeCat(i.category_id) && !i.recipe ? `<button class="btn" id="item-recipe" type="button">${icon('chef')}Estrai ricetta</button>` : ''}
+      ${i.image_path ? `<button class="btn" id="item-ocr" type="button">${icon('scan')}${i.ocr_text == null ? 'Leggi testo' : 'Rileggi testo'}</button>` : ''}
+      <button class="btn" id="item-reprocess" type="button">${icon('refresh')}Rianalizza</button>
+      <button class="btn danger" id="item-delete" type="button">${icon('trash')}Elimina</button>
     </div>`;
   const dlg = $('#dlg-item');
   dlg.showModal();
@@ -471,10 +545,11 @@ function renderCategoryManager() {
   const counts = new Map();
   for (const i of state.all) if (i.category_id) counts.set(i.category_id, (counts.get(i.category_id) || 0) + 1);
   $('#cat-list').innerHTML = state.categories.map((c) => `
-    <li data-id="${c.id}">
-      <div class="row wrap">
+    <li data-id="${c.id}" style="--hue:${catHue(c.name)}">
+      <div class="cat-name-row">
+        <span class="swatch" aria-hidden="true"></span>
         <input class="cat-name" value="${esc(c.name)}" aria-label="Nome categoria">
-        <span class="muted small">${counts.get(c.id) || 0} contenuti</span>
+        <span class="muted small">${counts.get(c.id) || 0}</span>
       </div>
       <div class="row wrap">
         <button class="btn small-btn" data-act="rename" type="button">Rinomina</button>
@@ -623,7 +698,21 @@ function bindUi() {
   $('#btn-logout').onclick = async () => { await state.sb.auth.signOut(); state.all = []; show('login'); };
   $('#share-open').onclick = () => enterApp();
 
-  $('#btn-add').onclick = () => { $('#add-form').reset(); $('#dlg-add').showModal(); };
+  const dz = $('#add-form .dropzone');
+  const dzText = dz.querySelector('small').textContent;
+  const showFiles = () => {
+    const n = $('#add-form').files.files.length;
+    dz.classList.toggle('has-files', n > 0);
+    dz.querySelector('small').textContent = n ? `${n} immagin${n === 1 ? 'e scelta' : 'i scelte'}` : dzText;
+  };
+  $('#add-form').files.onchange = showFiles;
+  const openAdd = () => { $('#add-form').reset(); showFiles(); $('#dlg-add').showModal(); };
+  $('#btn-add').onclick = openAdd;
+  $('#fab-add').onclick = openAdd;
+  $('#search-clear').onclick = async () => {
+    $('#search').value = ''; $('#search-clear').hidden = true; state.query = '';
+    await runSearch(); render(); $('#search').focus();
+  };
   $('#add-form').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -670,6 +759,7 @@ function bindUi() {
   $('#filter-source').onchange = async (e) => { state.filterSource = e.target.value; await runSearch(); render(); };
   let t;
   $('#search').oninput = (e) => {
+    $('#search-clear').hidden = !e.target.value;
     clearTimeout(t);
     t = setTimeout(async () => { state.query = e.target.value; await runSearch(); render(); }, 300);
   };
