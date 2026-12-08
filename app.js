@@ -5,13 +5,14 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 
 const cfg = window.ALBO_CONFIG || {};
 const $ = (s, el = document) => el.querySelector(s);
-const ITEM_COLS = 'id,url,title,description,note,author,source,image_url,image_path,category_id,category_locked,topics,recipe,status,status_note,created_at';
+const ITEM_COLS = 'id,url,title,description,note,author,source,image_url,image_path,category_id,category_locked,topics,recipe,ocr_text,status,status_note,created_at';
 const BUCKET = 'anteprime';
 
 const SOURCE_LABEL = {
   instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube', facebook: 'Facebook',
-  x: 'X', pinterest: 'Pinterest', web: 'Web', nota: 'Nota',
+  x: 'X', pinterest: 'Pinterest', web: 'Web', nota: 'Nota', immagine: 'Immagine',
 };
+const IS_PC = !matchMedia('(pointer: coarse)').matches; // sul PC la lettura del testo parte da sola
 
 // Categorie di partenza (le puoi rinominare, unire o eliminare).
 const DEFAULT_CATEGORIES = [
@@ -130,6 +131,7 @@ async function refresh({ search = true } = {}) {
     await Promise.all([loadCategories(), loadItems()]);
     if (search) await runSearch();
     render();
+    runOcrQueue();
   } catch (e) {
     toast('Impossibile caricare i dati: ' + (e.message || e));
   }
@@ -169,6 +171,141 @@ async function saveNew({ url, note }) {
     return { item: res.item || data, category: res.category };
   } catch (e) {
     return { item: data, warning: 'Salvato, ma l\'analisi non è riuscita (' + (e.message || e) + '). Puoi riprovare dalla scheda.' };
+  }
+}
+
+// ---------- immagini salvate da te (screenshot, foto) ----------
+
+async function compressImage(file) {
+  const bmp = await createImageBitmap(file);
+  const sc = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.85));
+}
+
+async function saveImage(file, note) {
+  let blob;
+  try { blob = await compressImage(file); } catch { throw new Error('formato immagine non supportato'); }
+  note = note?.trim() || null;
+  const { data: item, error } = await state.sb.from('items')
+    .insert({ source: 'immagine', note, title: note ? note.split('\n')[0].slice(0, 90) : null, status: 'pronto' })
+    .select(ITEM_COLS).single();
+  if (error) throw error;
+  const path = `${state.user.id}/${item.id}`;
+  const up = await state.sb.storage.from(BUCKET).upload(path, blob, { contentType: 'image/jpeg', upsert: true });
+  if (up.error) { await state.sb.from('items').delete().eq('id', item.id); throw up.error; }
+  await state.sb.from('items').update({ image_path: path }).eq('id', item.id);
+  item.image_path = path;
+  let category = null;
+  if (note) {
+    try { const r = await processItem(item.id, { recat: true }); category = r.category; Object.assign(item, r.item || {}); } catch { /* resta senza categoria */ }
+  }
+  return { item, category };
+}
+
+// ---------- lettura del testo nelle immagini (gira sul dispositivo, gratis) ----------
+
+let ocrWorkerPromise = null;
+function getOcrWorker() {
+  if (!ocrWorkerPromise) {
+    ocrWorkerPromise = import('https://cdn.jsdelivr.net/npm/tesseract.js@5/+esm')
+      .then(({ createWorker }) => createWorker(['ita', 'eng']))
+      .catch((e) => { ocrWorkerPromise = null; throw e; });
+  }
+  return ocrWorkerPromise;
+}
+
+// Prepara 3 versioni dell'immagine: originale, solo testo chiaro, solo testo giallo.
+function ocrVariant(bmp, mode) {
+  const c = document.createElement('canvas');
+  const sc = Math.max(1, 1200 / Math.max(bmp.width, bmp.height));
+  c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(bmp, 0, 0, c.width, c.height);
+  if (mode === 'orig') return c;
+  const d = x.getImageData(0, 0, c.width, c.height);
+  const p = d.data;
+  for (let k = 0; k < p.length; k += 4) {
+    const r = p[k], g = p[k + 1], b = p[k + 2];
+    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+    const on = mode === 'chiaro' ? l > 200 && Math.max(r, g, b) - Math.min(r, g, b) < 60 : r > 180 && g > 160 && b < 110;
+    p[k] = p[k + 1] = p[k + 2] = on ? 0 : 255;
+  }
+  x.putImageData(d, 0, 0);
+  return c;
+}
+
+// Tiene solo le parole lette con sicurezza (scarta la "spazzatura" delle foto senza testo).
+function ocrLines(data) {
+  const len = (w) => w.text.replace(/[^\p{L}\p{N}]/gu, '').length;
+  // parole sicure; numeri e lettere singole ("2 uova", "125 g") solo se lette con molta sicurezza
+  const ok = (w) => (w.confidence >= 75 && len(w) >= 2) || (w.confidence >= 85 && len(w) === 1);
+  return (data.lines || [])
+    .map((ln) => ln.words.filter(ok))
+    .filter((ws) => ws.some((w) => len(w) >= 2)) // una riga di sole lettere sparse è rumore
+    .map((ws) => ws.map((w) => w.text).join(' '));
+}
+
+export function mergeOcr(passes) {
+  const count = (ls) => ls.join(' ').split(' ').filter(Boolean).length;
+  const best = passes.reduce((a, b) => (count(b) > count(a) ? b : a), []);
+  const seen = new Set(best.join(' ').toLowerCase().split(' '));
+  const extra = [];
+  for (const w of passes.flat().join(' ').split(' ')) {
+    const k = w.toLowerCase();
+    if (w && !seen.has(k)) { seen.add(k); extra.push(w); }
+  }
+  const text = [...best, extra.join(' ')].filter(Boolean).join('\n').slice(0, 3000);
+  return text.replace(/\s/g, '').length < 4 ? '' : text; // 1-2 lettere sparse = rumore della foto
+
+}
+
+async function readImageText(blob) {
+  const worker = await getOcrWorker();
+  const bmp = await createImageBitmap(blob);
+  const passes = [];
+  for (const mode of ['orig', 'chiaro', 'giallo']) {
+    const { data } = await worker.recognize(ocrVariant(bmp, mode));
+    passes.push(ocrLines(data));
+  }
+  return mergeOcr(passes);
+}
+
+async function ocrItem(item) {
+  const { data: blob, error } = await state.sb.storage.from(BUCKET).download(item.image_path);
+  if (error) throw error;
+  const text = await readImageText(blob);
+  const { error: e2 } = await state.sb.from('items').update({ ocr_text: text }).eq('id', item.id);
+  if (e2) throw e2;
+  item.ocr_text = text;
+  // Con il testo nuovo la categoria (e l'eventuale ricetta) possono migliorare.
+  if (text.length >= 8 && (!item.category_id || item.source === 'immagine' || !item.description)) {
+    try { await processItem(item.id, { recat: true }); } catch { /* */ }
+  }
+  return text;
+}
+
+// Sul PC: legge una alla volta le anteprime non ancora lette, mentre Albo è aperto.
+let ocrRunning = false;
+const ocrFailed = new Set();
+async function runOcrQueue() {
+  if (!IS_PC || ocrRunning || !state.user) return;
+  const todo = () => state.all.filter((i) => i.image_path && i.ocr_text == null && !ocrFailed.has(i.id));
+  if (!todo().length) return;
+  ocrRunning = true;
+  let done = 0;
+  try {
+    for (let next = todo()[0]; next; next = todo()[0]) {
+      $('#ocr-info').textContent = `Leggo il testo nelle immagini… (${todo().length} da fare)`;
+      $('#ocr-info').hidden = false;
+      try { await ocrItem(next); done++; } catch (e) { console.warn('OCR', e); ocrFailed.add(next.id); }
+    }
+  } finally {
+    ocrRunning = false;
+    $('#ocr-info').hidden = true;
+    if (done) refresh();
   }
 }
 
@@ -215,7 +352,7 @@ function cardHtml(i) {
     <div class="thumb src-${esc(i.source)}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}<span class="thumb-label">${esc(SOURCE_LABEL[i.source] || i.source)}</span></div>
     <div class="card-body">
       <div class="card-meta"><span class="badge">${esc(SOURCE_LABEL[i.source] || i.source)}</span><span class="cat">${esc(catName(i.category_id))}</span>${i.recipe ? '<span class="badge recipe">Ricetta</span>' : ''}</div>
-      <h3>${esc(i.title || i.url || 'Senza titolo')}</h3>
+      <h3>${esc(i.title || i.url || (i.source === 'immagine' ? 'Immagine' : 'Senza titolo'))}</h3>
       <div class="card-foot">${pending ? '<em>Analisi in corso…</em>' : esc(i.author || '')}<span>${fmtDate(i.created_at)}</span></div>
     </div>
   </article>`;
@@ -225,7 +362,7 @@ function smallCardHtml(i, category) {
   const src = imgFor(i);
   return `<div class="mini">
     ${src ? `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
-    <div><strong>${esc(i.title || i.url || 'Senza titolo')}</strong>
+    <div><strong>${esc(i.title || i.url || (i.source === 'immagine' ? 'Immagine' : 'Senza titolo'))}</strong>
     <div class="muted small">${esc(SOURCE_LABEL[i.source] || i.source)} · ${esc(category || catName(i.category_id))}</div></div>
   </div>`;
 }
@@ -264,7 +401,7 @@ async function openItem(id) {
   $('#item-body').innerHTML = `
     <div class="dlg-head"><span class="badge">${esc(SOURCE_LABEL[i.source] || i.source)}</span><button class="btn ghost" data-close type="button">Chiudi</button></div>
     ${src ? `<img class="detail-img" src="${esc(src)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
-    <h2>${esc(i.title || i.url || 'Senza titolo')}</h2>
+    <h2>${esc(i.title || i.url || (i.source === 'immagine' ? 'Immagine' : 'Senza titolo'))}</h2>
     <p class="muted small">${[i.author, 'salvato il ' + fmtDate(i.created_at)].filter(Boolean).map(esc).join(' · ')}</p>
     ${i.status_note ? `<p class="warn">${esc(i.status_note)}</p>` : ''}
     ${i.url ? `<p><a class="btn primary" href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">Apri l'originale ↗</a></p>` : ''}
@@ -272,11 +409,13 @@ async function openItem(id) {
     ${i.category_locked ? '<p class="muted small">Categoria scelta a mano: l\'app non la cambierà.</p>' : ''}
     ${recipeHtml(i)}
     ${i.description ? `<h4>Didascalia / descrizione</h4><p class="desc">${esc(i.description)}</p>` : ''}
+    ${i.ocr_text ? `<h4>Testo nell'immagine</h4><p class="desc">${esc(i.ocr_text)}</p>` : ''}
     ${i.topics ? `<p class="muted small">Argomenti: ${esc(i.topics)}</p>` : ''}
     <label>Note<textarea id="item-note" rows="3">${esc(i.note || '')}</textarea></label>
     <div class="row wrap">
       <button class="btn" id="item-save-note" type="button">Salva nota</button>
       ${isRecipeCat(i.category_id) && !i.recipe ? '<button class="btn" id="item-recipe" type="button">Estrai ricetta</button>' : ''}
+      ${i.image_path ? `<button class="btn" id="item-ocr" type="button">${i.ocr_text == null ? 'Leggi testo' : 'Rileggi testo'}</button>` : ''}
       <button class="btn" id="item-reprocess" type="button">Rianalizza</button>
       <button class="btn danger" id="item-delete" type="button">Elimina</button>
     </div>`;
@@ -302,6 +441,13 @@ async function openItem(id) {
   if ($('#item-recipe')) $('#item-recipe').onclick = async (e) => {
     e.target.disabled = true; e.target.textContent = 'Estrazione…';
     try { await processItem(i.id, { recat: true }); } catch (err) { toast('Non riuscito: ' + (err.message || err)); }
+    await refresh(); openItem(i.id);
+  };
+  if ($('#item-ocr')) $('#item-ocr').onclick = async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = ocrWorkerPromise ? 'Lettura…' : 'Lettura… (la prima volta scarica ~15 MB)';
+    try { const t = await ocrItem(i); toast(t ? 'Testo letto' : 'Nessun testo trovato nell\u2019immagine'); }
+    catch (err) { toast('Lettura non riuscita: ' + (err.message || err)); }
     await refresh(); openItem(i.id);
   };
   $('#item-reprocess').onclick = async (e) => {
@@ -371,44 +517,77 @@ async function categoryAction(li, act) {
 
 // ---------- "Condividi" dal telefono ----------
 
-function readShareParams() {
+// Le condivisioni arrivano in due modi: link/testo nell'indirizzo (versione vecchia)
+// oppure, con le immagini, passate dal service worker (sw.js) in una memoria temporanea.
+const SHARE_CACHE = 'albo-share';
+
+async function readSharedFromCache() {
+  if (!('caches' in window)) return null;
+  const cache = await caches.open(SHARE_CACHE);
+  const res = await cache.match('share-data');
+  if (!res) return null;
+  const meta = await res.json();
+  const files = [];
+  for (let i = 0; i < (meta.files || 0); i++) {
+    const r = await cache.match('share-file-' + i);
+    if (r) { const b = await r.blob(); files.push(new File([b], decodeURIComponent(r.headers.get('x-name') || 'immagine'), { type: b.type || 'image/jpeg' })); }
+  }
+  return { title: meta.title || '', text: meta.text || '', url: meta.url || '', files };
+}
+const clearSharedCache = () => ('caches' in window ? caches.delete(SHARE_CACHE) : Promise.resolve());
+
+async function readShare() {
   const p = new URLSearchParams(location.search);
-  if (!p.has('url') && !p.has('text') && !p.has('title')) return null;
-  const share = { title: p.get('title') || '', text: p.get('text') || '', url: p.get('url') || '' };
-  history.replaceState(null, '', location.pathname); // evita di salvarlo due volte ricaricando
+  let share = null;
+  if (p.has('condiviso')) share = await readSharedFromCache();
+  else if (p.has('url') || p.has('text') || p.has('title')) share = { title: p.get('title') || '', text: p.get('text') || '', url: p.get('url') || '', files: [] };
+  if (p.toString()) history.replaceState(null, '', location.pathname); // evita di salvarlo due volte ricaricando
   return share;
 }
 
 async function handleShare(share) {
   show('share');
+  const files = share.files || [];
   const url = extractUrl(share.url) || extractUrl(share.text) || extractUrl(share.title);
   // se non c'è un link, il testo condiviso diventa una nota
   const note = url ? null : [share.title, share.text].filter(Boolean).join('\n');
   $('#share-status').textContent = 'Salvataggio in corso…';
   $('#share-card').innerHTML = '';
   $('#share-note-form').hidden = true;
-  if (!url && !note) { $('#share-status').textContent = 'Non ho trovato niente da salvare.'; return; }
+  if (!url && !note && !files.length) { $('#share-status').textContent = 'Non ho trovato niente da salvare.'; return; }
   try {
     await Promise.all([loadCategories(), loadItems()]);
     await ensureDefaultCategories();
-    const res = await saveNew({ url, note });
-    await signImages([res.item]);
-    $('#share-status').textContent = res.existing ? 'Era già in Albo ✓'
-      : res.warning ? res.warning
-      : `Salvato ✓${res.category ? ' in “' + res.category + '”' : ''}${res.item.recipe ? ` · ricetta con ${res.item.recipe.ingredienti.length} ingredienti` : ''}`;
+    let saved = [];
+    if (files.length) {
+      for (const f of files) saved.push(await saveImage(f, note));
+      await clearSharedCache();
+      $('#share-status').textContent = `Salvat${saved.length > 1 ? 'e ' + saved.length + ' immagini' : 'a l\u2019immagine'} ✓` +
+        (IS_PC ? '' : ' · il testo verrà letto dal PC (o con “Leggi testo” nella scheda)');
+    } else {
+      await clearSharedCache();
+      const res = await saveNew({ url, note });
+      saved = [res];
+      $('#share-status').textContent = res.existing ? 'Era già in Albo ✓'
+        : res.warning ? res.warning
+        : `Salvato ✓${res.category ? ' in “' + res.category + '”' : ''}${res.item.recipe ? ` · ricetta con ${res.item.recipe.ingredienti.length} ingredienti` : ''}`;
+    }
+    await signImages(saved.map((r) => r.item));
     await loadCategories().catch(() => {});
-    $('#share-card').innerHTML = smallCardHtml(res.item, res.category);
+    $('#share-card').innerHTML = saved.map((r) => smallCardHtml(r.item, r.category)).join('');
     const form = $('#share-note-form');
     form.hidden = false;
-    form.note.value = res.item.note || '';
+    form.note.value = saved[0].item.note || '';
     form.onsubmit = async (e) => {
       e.preventDefault();
       const n = form.note.value.trim() || null;
-      const { error } = await state.sb.from('items').update({ note: n }).eq('id', res.item.id);
-      if (error) return toast('Errore: ' + error.message);
       let msg = 'Nota salvata ✓';
-      if (!res.item.category_locked) {
-        try { const r = await processItem(res.item.id, { recat: true }); if (r.category) msg += ' · categoria: ' + r.category; } catch { /* */ }
+      for (const r of saved) {
+        const { error } = await state.sb.from('items').update({ note: n }).eq('id', r.item.id);
+        if (error) return toast('Errore: ' + error.message);
+        if (!r.item.category_locked) {
+          try { const x = await processItem(r.item.id, { recat: true }); if (x.category) msg = 'Nota salvata ✓ · categoria: ' + x.category; } catch { /* */ }
+        }
       }
       $('#share-status').textContent = msg;
     };
@@ -436,7 +615,9 @@ function bindUi() {
     f.password.value = '';
     const pending = sessionStorage.getItem('albo-pending-share');
     sessionStorage.removeItem('albo-pending-share');
-    if (pending) handleShare(JSON.parse(pending)); else enterApp();
+    let share = pending ? JSON.parse(pending) : null;
+    if (share?.fromCache) share = await readSharedFromCache();
+    if (share) handleShare(share); else enterApp();
   };
 
   $('#btn-logout').onclick = async () => { await state.sb.auth.signOut(); state.all = []; show('login'); };
@@ -449,12 +630,18 @@ function bindUi() {
     const raw = f.url.value.trim();
     const url = extractUrl(raw) || (raw && /^[\w-]+(\.[\w-]+)+(\/|$)/.test(raw) ? 'https://' + raw : null);
     const note = f.note.value.trim();
-    if (!url && !note) return toast('Inserisci un link o una nota');
+    const files = [...(f.files?.files || [])];
+    if (!url && !note && !files.length) return toast('Inserisci un link, una nota o un\u2019immagine');
     $('#dlg-add').close();
     toast('Salvataggio e analisi in corso…', 8000);
     try {
-      const res = await saveNew({ url, note });
-      toast(res.existing ? 'Era già in Albo' : res.warning || `Salvato${res.category ? ' in “' + res.category + '”' : ''}`, 4000);
+      if (files.length) {
+        for (const file of files) await saveImage(file, note);
+        toast(files.length > 1 ? `Salvate ${files.length} immagini` : 'Immagine salvata', 4000);
+      } else {
+        const res = await saveNew({ url, note });
+        toast(res.existing ? 'Era già in Albo' : res.warning || `Salvato${res.category ? ' in “' + res.category + '”' : ''}`, 4000);
+      }
     } catch (err) { toast('Errore: ' + (err.message || err)); }
     refresh();
   };
@@ -504,12 +691,13 @@ async function main() {
   if (!cfg.supabaseUrl || !cfg.supabaseKey) { show('setup'); return; }
   state.sb = createClient(cfg.supabaseUrl, cfg.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true } });
   bindUi();
-  const share = readShareParams();
+  const share = await readShare();
   const { data: { session } } = await state.sb.auth.getSession();
   state.user = session?.user || null;
   state.sb.auth.onAuthStateChange((_ev, s) => { state.user = s?.user || null; });
   if (!state.user) {
-    if (share) sessionStorage.setItem('albo-pending-share', JSON.stringify(share));
+    // le immagini restano nella memoria temporanea finché non accedi
+    if (share) sessionStorage.setItem('albo-pending-share', JSON.stringify(share.files?.length ? { fromCache: true } : share));
     show('login');
     return;
   }

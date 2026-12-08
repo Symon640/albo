@@ -75,12 +75,14 @@
           <option value="pinterest">Pinterest</option>
           <option value="web">Siti web</option>
           <option value="nota">Note</option>
+          <option value="immagine">Immagini</option>
         </select>
       </div>
       <nav id="cat-chips" class="chips" aria-label="Categorie"></nav>
     </header>
     <main>
       <p id="list-info" class="muted list-info"></p>
+      <p id="ocr-info" class="muted small list-info" hidden></p>
       <div id="list" class="grid"></div>
     </main>
   </section>
@@ -95,7 +97,10 @@
       <label>Nota
         <textarea name="note" rows="4" placeholder="Scrivi una nota o un commento"></textarea>
       </label>
-      <p class="muted small">Serve almeno un link o una nota.</p>
+      <label>Immagini (screenshot, foto)
+        <input name="files" type="file" accept="image/*" multiple>
+      </label>
+      <p class="muted small">Serve almeno un link, una nota o un'immagine.</p>
       <div class="row end">
         <button class="btn ghost" type="button" data-close>Annulla</button>
         <button class="btn primary" type="submit" value="ok">Salva</button>
