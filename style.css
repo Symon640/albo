@@ -450,3 +450,9 @@ dialog::backdrop { background: rgba(20, 21, 31, .45); backdrop-filter: blur(3px)
 }
 .place-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--ink-2); font-weight: 600; margin: 0 0 12px; }
 .place-line .ic { color: var(--primary); }
+
+/* dosi per persone */
+.servings { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; padding: 8px 10px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); font-size: .92rem; }
+.servings .icon-btn { width: 34px; height: 34px; font-size: 1.2rem; font-weight: 600; }
+.servings input { width: 64px; text-align: center; font: inherit; font-weight: 700; padding: 6px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+.servings small { flex-basis: 100%; }

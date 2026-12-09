@@ -372,8 +372,9 @@ async function runOcrQueue() {
       const pend = state.all.filter((i) => i.status === 'in_attesa' && Date.now() - new Date(i.created_at) > 60000 && !bgFailed.has('p' + i.id));
       const ocr = state.all.filter((i) => i.image_path && i.ocr_text == null && !bgFailed.has('o' + i.id));
       const old = state.all.filter((i) => (i.ver || 1) < 2 && i.status !== 'in_attesa' && !bgFailed.has('l' + i.id));
+      const trad = state.all.filter((i) => i.recipe?.da_tradurre && !bgFailed.has('t' + i.id));
       if (pend.length) {
-        info(`Analizzo i contenuti in attesa… (${pend.length} da fare)`);
+        info(`Completo i contenuti in attesa… (${pend.length} da fare)`);
         const it = pend[0];
         try { const r = await processItem(it.id); Object.assign(it, r.item || { status: 'pronto' }); done++; } catch { bgFailed.add('p' + it.id); }
         await sleep(2500); // con calma: rispetta i limiti gratuiti di Groq e dei siti
@@ -381,6 +382,11 @@ async function runOcrQueue() {
         info(`Leggo il testo nelle immagini… (${ocr.length} da fare)`);
         const it = ocr[0];
         try { await ocrItem(it); done++; } catch (e) { console.warn('OCR', e); bgFailed.add('o' + it.id); }
+      } else if (trad.length) {
+        info(`Traduco le ricette in italiano… (${trad.length} da fare)`);
+        const it = trad[0];
+        try { const r = await processItem(it.id, { translate: true }); if (r.skipped) bgFailed.add('t' + it.id); else Object.assign(it, r.item); done++; } catch { bgFailed.add('t' + it.id); }
+        await sleep(2500);
       } else if (old.length) {
         info(`Cerco i luoghi per la mappa… (${old.length} da fare)`);
         const it = old[0];
@@ -534,11 +540,41 @@ function findItem(id) {
   return state.all.find((x) => x.id === id) || state.results?.find((x) => x.id === id);
 }
 
+// ---------- dosi per un numero diverso di persone ----------
+
+const FRAC = { '½': 0.5, '¼': 0.25, '¾': 0.75, '⅓': 1 / 3, '⅔': 2 / 3, '⅛': 0.125 };
+const NUM = '(\\d+\\/\\d+|\\d+(?:[.,]\\d+)?(?:\\s*[½¼¾⅓⅔⅛])?|[½¼¾⅓⅔⅛])';
+const RE_LEAD_QTY = new RegExp('^' + NUM + '(\\s*[-–]\\s*' + NUM + ')?');
+const toNum = (t) => {
+  t = t.trim();
+  if (/^\d+\/\d+$/.test(t)) { const [a, b] = t.split('/'); return +a / +b; }
+  const f = t.match(/[½¼¾⅓⅔⅛]$/);
+  const n = parseFloat(t.replace(/[½¼¾⅓⅔⅛]/g, '').replace(',', '.')) || 0;
+  return n + (f ? FRAC[f[0]] : 0);
+};
+export const fmtQty = (n) => {
+  const r = n >= 100 ? Math.round(n / 5) * 5 : n >= 10 ? Math.round(n) : Math.round(n * 10) / 10;
+  return String(r || Math.round(n * 100) / 100).replace('.', ',');
+};
+// "200 g di farina" con fattore 1,5 -> "300 g di farina". Cambia solo la quantità iniziale.
+const RE_MEASURE = /^\s*(kg|g|gr|mg|l|ml|cl|dl|cucchiai|cucchiaio|cucchiaini|cucchiaino|tazze|tazza|bicchieri|bicchiere|pizzic\w*|cm)\b/i;
+export function scaleIngredient(t, f) {
+  if (!t || f === 1) return t;
+  const m = t.match(RE_LEAD_QTY);
+  // senza unità di misura sono pezzi (uova, spicchi…): arrotondo a mezzo, o all'intero da 3 in su
+  const pieces = m && !RE_MEASURE.test(t.slice(m[0].length));
+  const q = (n) => (pieces ? fmtQty(n >= 3 ? Math.round(n) : Math.max(0.5, Math.round(n * 2) / 2)) : fmtQty(n));
+  return t.replace(RE_LEAD_QTY, (all, a, rng, b) => q(toNum(a) * f) + (b ? '-' + q(toNum(b) * f) : ''));
+}
+const servFactor = (r, n) => (r?.porzioni_n ? n / r.porzioni_n : 1);
+
 function recipeHtml(i) {
   const r = i.recipe;
   if (!r) return '';
+  const base = r.porzioni_n || 0;
+  const step = base > 12 ? Math.ceil(base / 6) : 1;
   const info = [
-    r.porzioni && ['Porzioni', r.porzioni],
+    !base && r.porzioni && ['Porzioni', r.porzioni],
     r.tempo_preparazione && ['Preparazione', r.tempo_preparazione],
     r.tempo_cottura && ['Cottura', r.tempo_cottura],
     r.tempo_totale && ['Totale', r.tempo_totale],
@@ -546,10 +582,18 @@ function recipeHtml(i) {
   return `<section class="recipe-box">
     <h3>${esc(r.nome || 'Ricetta')}</h3>
     ${info.length ? `<div class="recipe-info">${info.map(([k, v]) => `<span><b>${esc(k)}</b>${esc(v)}</span>`).join('')}</div>` : ''}
-    ${r.ingredienti?.length ? `<h4>Ingredienti</h4><ul class="ingredients">${r.ingredienti.map((x) => `<li><label><input type="checkbox"> <span>${esc(x)}</span></label></li>`).join('')}</ul>` : ''}
+    ${base ? `<div class="servings" data-base="${base}" data-step="${step}">
+      <span>Dosi per</span>
+      <button class="icon-btn" type="button" data-serv="-1" aria-label="Meno">−</button>
+      <input id="serv-n" type="number" min="1" max="999" value="${base}" inputmode="numeric" aria-label="Numero di ${esc(r.porzioni_tipo || 'persone')}">
+      <button class="icon-btn" type="button" data-serv="1" aria-label="Più">+</button>
+      <span>${esc(r.porzioni_tipo || 'persone')}</span>
+      <small class="muted" id="serv-hint" hidden>ricetta originale: ${base}</small>
+    </div>` : ''}
+    ${r.ingredienti?.length ? `<h4>Ingredienti</h4><ul class="ingredients">${r.ingredienti.map((x) => `<li><label><input type="checkbox"> <span data-orig="${esc(x)}">${esc(x)}</span></label></li>`).join('')}</ul>` : ''}
     ${r.passaggi?.length ? `<h4>Procedimento</h4><ol class="steps">${r.passaggi.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
     <button class="btn small-btn" id="item-shop" type="button">${icon('cart')}Aggiungi alla lista della spesa</button>
-    <p class="muted small">${r.fonte === 'sito' ? 'Ricetta letta dal sito.' : 'Ricetta estratta dal testo con l’IA: controlla le quantità.'}</p>
+    <p class="muted small">${r.da_tradurre ? 'Traduzione in italiano e conversione delle misure in attesa (limite gratuito dell’IA): Albo riprova da solo sul PC. ' : ''}${r.fonte === 'sito' ? 'Ricetta letta dalla fonte originale.' : 'Ricetta estratta dal testo con l’IA: controlla le quantità.'}</p>
   </section>`;
 }
 
@@ -628,7 +672,21 @@ async function openItem(id) {
     await refresh(); openItem(i.id);
   };
   $('#item-done').onclick = async () => { await setDone(i, !i.fatto); openItem(i.id); };
-  if ($('#item-shop')) $('#item-shop').onclick = async () => { await addToShopping(i.recipe); };
+  const servBox = $('#item-body .servings');
+  const servN = () => Math.max(1, Math.min(999, parseInt($('#serv-n')?.value, 10) || i.recipe?.porzioni_n || 1));
+  const applyServ = () => {
+    const f = servFactor(i.recipe, servN());
+    document.querySelectorAll('#item-body .ingredients [data-orig]').forEach((el) => { el.textContent = scaleIngredient(el.dataset.orig, f); });
+    if ($('#serv-hint')) $('#serv-hint').hidden = f === 1;
+  };
+  if (servBox) {
+    servBox.querySelectorAll('[data-serv]').forEach((b) => b.onclick = () => {
+      $('#serv-n').value = Math.max(1, servN() + Number(b.dataset.serv) * Number(servBox.dataset.step));
+      applyServ();
+    });
+    $('#serv-n').oninput = applyServ;
+  }
+  if ($('#item-shop')) $('#item-shop').onclick = async () => { await addToShopping(i.recipe, servBox ? servN() : null); };
   if ($('#item-map')) $('#item-map').onclick = () => { $('#dlg-item').close(); openMap(i.id); };
   $('#item-delete').onclick = async () => {
     if (!confirm('Eliminare definitivamente questo contenuto da Albo?')) return;
@@ -798,11 +856,13 @@ async function loadShopping() {
 }
 
 // Aggiunge gli ingredienti di una ricetta, sommando quelli uguali già in lista (es. 200 g + 100 g di farina).
-async function addToShopping(recipe) {
+async function addToShopping(recipe, persone = null) {
   if (!recipe?.ingredienti?.length) return;
   await loadShopping();
   let added = 0, merged = 0;
-  for (const ing of recipe.ingredienti) {
+  const f = persone ? servFactor(recipe, persone) : 1;
+  for (const ing0 of recipe.ingredienti) {
+    const ing = scaleIngredient(ing0, f);
     const p = parseIngredient(ing);
     const k = ingKey(p);
     const ex = p.qty != null && state.shop.find((x) => !x.fatto && (() => { const q = parseIngredient(x.testo); return q.qty != null && ingKey(q) === k; })());
@@ -951,14 +1011,16 @@ async function importCsv(text) {
   const rows = nuovi.map(({ categoria, luogo, ...p }) => {
     const category_id = categoria ? byName.get(categoria.toLowerCase()) : null;
     // ver 1 solo per i luoghi: il PC poi cerca le coordinate per la mappa
-    return { ...p, source: 'web', category_id: category_id || null, category_locked: !!category_id, status: 'pronto', ver: luogo ? 1 : 2 };
+    const daCompletare = /^https?:\/\/(www\.)?albo\.inc\/extracts\//i.test(p.url);
+    return { ...p, source: 'web', category_id: category_id || null, category_locked: !!category_id, status: daCompletare ? 'in_attesa' : 'pronto', ver: luogo ? 1 : 2 };
   });
   for (let k = 0; k < rows.length; k += 200) {
     const { error } = await state.sb.from('items').insert(rows.slice(k, k + 200));
     if (error) return toast('Errore durante l’import: ' + error.message, 6000);
   }
   const luoghi = rows.filter((r) => r.ver === 1).length;
-  toast(`Importati ${rows.length} salvataggi in ${new Set(nuovi.map((p) => p.categoria)).size} categorie.` + (luoghi ? ` Il PC ora cerca i ${luoghi} luoghi per la mappa.` : ''), 8000);
+  const attesa = rows.filter((r) => r.status === 'in_attesa').length;
+  toast(`Importati ${rows.length} salvataggi in ${new Set(nuovi.map((p) => p.categoria)).size} categorie.` + (attesa ? ' Con Albo aperto sul PC recupero link originali, ingredienti e immagini (circa 15 al minuto).' : luoghi ? ` Il PC ora cerca i ${luoghi} luoghi per la mappa.` : ''), 9000);
   await refresh();
 }
 
