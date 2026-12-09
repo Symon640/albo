@@ -886,7 +886,85 @@ export function extractImportLinks(text) {
   return [...new Set((t.match(re) || []).map(cleanUrl))];
 }
 
+// CSV esportato dalla vecchia app (colonne Title, Type, Link, Summary…)
+export function parseCsv(text) {
+  const rows = []; let row = []; let cell = ''; let q = false;
+  const t = (text || '').replace(/^﻿/, '');
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) {
+      if (c === '"') { if (t[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && t[i + 1] === '\n') i++;
+      row.push(cell); cell = '';
+      if (row.some((x) => x !== '')) rows.push(row);
+      row = [];
+    } else cell += c;
+  }
+  row.push(cell); if (row.some((x) => x !== '')) rows.push(row);
+  if (!rows.length) return [];
+  const head = rows[0].map((h) => h.trim());
+  return rows.slice(1).map((r) => Object.fromEntries(head.map((h, k) => [h, (r[k] || '').trim()])));
+}
+
+const TYPE_CATEGORY = {
+  recipes: 'Ricette', workouts: 'Fitness', places: 'Viaggi', software: 'Software', tutorials: 'Tutorial',
+  films: 'Film', books: 'Libri', products: 'Prodotti', 'tv shows': 'Serie TV',
+};
+
+export function csvToItems(records) {
+  return records.filter((r) => r.Link && /^https?:\/\//i.test(r.Link) && (r.Title || r.Summary)).map((r) => {
+    const type = (r.Type || '').trim();
+    const cats = (r.Collections || '').split(/[|;,]/).map((s) => s.trim()).filter(Boolean);
+    const attrs = (r.Attributes || '').split('|').map((s) => s.trim()).filter(Boolean);
+    const info = [r.Subtitle, attrs.join(' · ')].filter(Boolean).join(' — ');
+    return {
+      url: r.Link,
+      title: r.Title || null,
+      description: [info, r.Summary].filter(Boolean).join('\n\n') || null,
+      note: r.Notes || null,
+      topics: [type, ...attrs.filter((a) => !/^[\d.,]+$/.test(a))].filter(Boolean).join(', ') || null,
+      image_url: /^https?:\/\//i.test(r['Cover image'] || '') ? r['Cover image'] : null,
+      fatto: /^(yes|s[iì]|true|1)$/i.test(r.Done || ''),
+      categoria: cats[0] || TYPE_CATEGORY[type.toLowerCase()] || type || null,
+      luogo: type.toLowerCase() === 'places',
+    };
+  });
+}
+
+async function importCsv(text) {
+  const parsed = csvToItems(parseCsv(text));
+  if (!parsed.length) return toast('Non ho trovato salvataggi in questo file CSV.', 5000);
+  const have = new Set(state.all.map((i) => i.url));
+  const nuovi = parsed.filter((p) => !have.has(p.url));
+  if (!nuovi.length) return toast(`Tutti i ${parsed.length} salvataggi erano già in Albo.`, 4000);
+  // categorie: riuso quelle con lo stesso nome, creo le mancanti
+  const byName = new Map(state.categories.map((c) => [c.name.toLowerCase(), c.id]));
+  const mancanti = [...new Set(nuovi.map((p) => p.categoria).filter((n) => n && !byName.has(n.toLowerCase())))];
+  if (mancanti.length) {
+    const { data, error } = await state.sb.from('categories').insert(mancanti.map((name) => ({ name, keywords: [] }))).select('id,name');
+    if (error) return toast('Errore nel creare le categorie: ' + error.message, 6000);
+    for (const c of data) byName.set(c.name.toLowerCase(), c.id);
+  }
+  const rows = nuovi.map(({ categoria, luogo, ...p }) => {
+    const category_id = categoria ? byName.get(categoria.toLowerCase()) : null;
+    // ver 1 solo per i luoghi: il PC poi cerca le coordinate per la mappa
+    return { ...p, source: 'web', category_id: category_id || null, category_locked: !!category_id, status: 'pronto', ver: luogo ? 1 : 2 };
+  });
+  for (let k = 0; k < rows.length; k += 200) {
+    const { error } = await state.sb.from('items').insert(rows.slice(k, k + 200));
+    if (error) return toast('Errore durante l’import: ' + error.message, 6000);
+  }
+  const luoghi = rows.filter((r) => r.ver === 1).length;
+  toast(`Importati ${rows.length} salvataggi in ${new Set(nuovi.map((p) => p.categoria)).size} categorie.` + (luoghi ? ` Il PC ora cerca i ${luoghi} luoghi per la mappa.` : ''), 8000);
+  await refresh();
+}
+
 async function importFiles(files) {
+  const csv = files.find((f) => /\.csv$/i.test(f.name));
+  if (csv) return importCsv(await csv.text());
   let links = [];
   for (const f of files) links = links.concat(extractImportLinks(await f.text()));
   links = [...new Set(links)];

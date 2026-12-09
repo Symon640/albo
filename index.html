@@ -211,12 +211,12 @@
       <button class="icon-btn" type="button" data-close aria-label="Chiudi"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     </div>
     <section class="more-block">
-      <h3>Importa i salvati di Instagram o TikTok</h3>
-      <p class="muted small">Scarica i tuoi dati dall'app (Instagram: Impostazioni &rarr; Centro gestione account &rarr; Le tue informazioni &rarr; Esporta le tue informazioni, scegli "Salvati" e formato JSON. TikTok: Impostazioni &rarr; Account &rarr; Scarica i tuoi dati, formato JSON). Quando arriva il file, estrai lo zip e scegli qui il file dei salvati (es. <code>saved_posts.json</code> o <code>user_data_tiktok.json</code>).</p>
+      <h3>Importa i salvati di Instagram, TikTok o di un&rsquo;altra app</h3>
+      <p class="muted small">Scarica i tuoi dati dall'app (Instagram: Impostazioni &rarr; Centro gestione account &rarr; Le tue informazioni &rarr; Esporta le tue informazioni, scegli "Salvati" e formato JSON. TikTok: Impostazioni &rarr; Account &rarr; Scarica i tuoi dati, formato JSON). Quando arriva il file, estrai lo zip e scegli qui il file dei salvati (es. <code>saved_posts.json</code> o <code>user_data_tiktok.json</code>). Puoi scegliere anche un file <code>.csv</code> esportato da un&rsquo;altra app di salvataggi: Albo prende titoli, descrizioni, immagini e categorie.</p>
       <label class="dropzone">
         <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
         <span><strong>Scegli il file da importare</strong><small>Albo prende solo i link ai post: il PC li analizza con calma</small></span>
-        <input id="import-files" type="file" accept=".json,.html,.htm,.txt" multiple>
+        <input id="import-files" type="file" accept=".json,.html,.htm,.txt,.csv" multiple>
       </label>
     </section>
     <section class="more-block desktop-only">
