@@ -5,7 +5,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 
 const cfg = window.ALBO_CONFIG || {};
 const $ = (s, el = document) => el.querySelector(s);
-const ITEM_COLS = 'id,url,title,description,note,author,source,image_url,image_path,category_id,category_locked,topics,recipe,ocr_text,status,status_note,created_at';
+const ITEM_COLS = 'id,url,title,description,note,author,source,image_url,image_path,category_id,category_locked,topics,recipe,ocr_text,fatto,luogo,lat,lon,ver,status,status_note,created_at';
 const BUCKET = 'anteprime';
 
 const SOURCE_LABEL = {
@@ -36,6 +36,9 @@ const state = {
   categories: [],
   filterCat: null,  // null = tutte, 'none' = senza categoria, altrimenti id
   filterSource: '',
+  filterDone: '',   // '' tutti, 'todo' da fare, 'done' fatti
+  related: [],      // risultati collegati (ricerca per significato)
+  shop: [],         // lista della spesa
   query: '',
   signed: new Map(), // anteprima -> indirizzo temporaneo
 };
@@ -79,7 +82,7 @@ export function detectSource(url) {
   let host = '';
   try { host = new URL(url).hostname.toLowerCase(); } catch { return 'web'; }
   if (/(^|\.)instagram\.com$|(^|\.)instagr\.am$/.test(host)) return 'instagram';
-  if (/(^|\.)tiktok\.com$/.test(host)) return 'tiktok';
+  if (/(^|\.)tiktokv?\.com$/.test(host)) return 'tiktok';
   if (/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(host)) return 'youtube';
   if (/(^|\.)facebook\.com$|(^|\.)fb\.watch$/.test(host)) return 'facebook';
   if (/(^|\.)x\.com$|(^|\.)twitter\.com$/.test(host)) return 'x';
@@ -106,6 +109,10 @@ const ICONS = {
   scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 9h10M7 13h10M7 17h6"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  cart: '<circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2 3h3l2.6 12.2a2 2 0 0 0 2 1.6h8.3a2 2 0 0 0 2-1.5L22 7H6"/>',
+  mappin: '<path d="M12 21s-7-6.1-7-11.5a7 7 0 0 1 14 0C19 14.9 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+  spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18"/>',
 };
 const icon = (n) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
 const SOURCE_ICON = { instagram: 'camera', tiktok: 'music', youtube: 'play', facebook: 'globe', x: 'hash', pinterest: 'pin', web: 'globe', nota: 'note', immagine: 'image' };
@@ -149,6 +156,35 @@ async function runSearch() {
     .select(ITEM_COLS);
   if (error) { toast('Errore nella ricerca: ' + error.message); return; }
   state.results = data;
+  state.related = [];
+  expandSearch(state.query.trim()); // in sottofondo: aggiunge i risultati "collegati"
+}
+
+// Ricerca per significato: l'IA suggerisce parole collegate ("dolci" -> torta, tiramisù...)
+const expandCache = new Map();
+async function expandSearch(q) {
+  if (q.length < 3) return;
+  try {
+    let parole = expandCache.get(q.toLowerCase());
+    if (!parole) {
+      const { data, error } = await state.sb.functions.invoke('process-item', { body: { expand: q } });
+      if (error) return;
+      parole = data?.parole || [];
+      expandCache.set(q.toLowerCase(), parole);
+    }
+    if (!parole.length || state.query.trim() !== q) return;
+    const q2 = parole.map((p) => '"' + p.replace(/"/g, '') + '"').join(' or ');
+    const { data } = await state.sb.rpc('search_items', {
+      q: q2,
+      cat: state.filterCat && state.filterCat !== 'none' ? state.filterCat : null,
+      src: state.filterSource || null,
+      uncategorized: state.filterCat === 'none',
+    }).select(ITEM_COLS);
+    if (state.query.trim() !== q || !state.results) return;
+    const seen = new Set(state.results.map((i) => i.id));
+    state.related = (data || []).filter((i) => !seen.has(i.id));
+    if (state.related.length) render();
+  } catch { /* la ricerca normale resta valida */ }
 }
 
 async function ensureDefaultCategories() {
@@ -319,35 +355,89 @@ async function ocrItem(item) {
   return text;
 }
 
-// Sul PC: legge una alla volta le anteprime non ancora lette, mentre Albo è aperto.
-let ocrRunning = false;
-const ocrFailed = new Set();
+// Sul PC, mentre Albo è aperto, lavora con calma in sottofondo:
+// 1) analizza i contenuti importati o rimasti in attesa, 2) legge il testo nelle immagini,
+// 3) cerca i luoghi per la mappa nei contenuti salvati prima di questa funzione.
+let bgRunning = false;
+const bgFailed = new Set();
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 async function runOcrQueue() {
-  if (!IS_PC || ocrRunning || !state.user) return;
-  const todo = () => state.all.filter((i) => i.image_path && i.ocr_text == null && !ocrFailed.has(i.id));
-  if (!todo().length) return;
-  ocrRunning = true;
+  if (!IS_PC || bgRunning || !state.user) return;
+  bgRunning = true;
   let done = 0;
+  const info = (t) => { $('#ocr-info').textContent = t; $('#ocr-info').hidden = !t; };
   try {
-    for (let next = todo()[0]; next; next = todo()[0]) {
-      $('#ocr-info').textContent = `Leggo il testo nelle immagini… (${todo().length} da fare)`;
-      $('#ocr-info').hidden = false;
-      try { await ocrItem(next); done++; } catch (e) { console.warn('OCR', e); ocrFailed.add(next.id); }
+    for (let guard = 0; guard < 2000; guard++) {
+      if (document.hidden) { await sleep(5000); continue; }
+      const pend = state.all.filter((i) => i.status === 'in_attesa' && Date.now() - new Date(i.created_at) > 60000 && !bgFailed.has('p' + i.id));
+      const ocr = state.all.filter((i) => i.image_path && i.ocr_text == null && !bgFailed.has('o' + i.id));
+      const old = state.all.filter((i) => (i.ver || 1) < 2 && i.status !== 'in_attesa' && !bgFailed.has('l' + i.id));
+      if (pend.length) {
+        info(`Analizzo i contenuti in attesa… (${pend.length} da fare)`);
+        const it = pend[0];
+        try { const r = await processItem(it.id); Object.assign(it, r.item || { status: 'pronto' }); done++; } catch { bgFailed.add('p' + it.id); }
+        await sleep(2500); // con calma: rispetta i limiti gratuiti di Groq e dei siti
+      } else if (ocr.length) {
+        info(`Leggo il testo nelle immagini… (${ocr.length} da fare)`);
+        const it = ocr[0];
+        try { await ocrItem(it); done++; } catch (e) { console.warn('OCR', e); bgFailed.add('o' + it.id); }
+      } else if (old.length) {
+        info(`Cerco i luoghi per la mappa… (${old.length} da fare)`);
+        const it = old[0];
+        try { const r = await processItem(it.id, { place: true }); if (r.skipped) bgFailed.add('l' + it.id); else Object.assign(it, r.item); done++; } catch { bgFailed.add('l' + it.id); }
+        await sleep(2500);
+      } else break;
     }
   } finally {
-    ocrRunning = false;
-    $('#ocr-info').hidden = true;
+    bgRunning = false;
+    info('');
     if (done) refresh();
   }
 }
 
 // ---------- disegno della pagina ----------
 
+const doneOk = (i) => !state.filterDone || (state.filterDone === 'done' ? i.fatto : !i.fatto);
 function visibleItems() {
-  if (state.results) return state.results;
+  if (state.results) return state.results.filter(doneOk);
   return state.all.filter((i) =>
     (state.filterCat === null || (state.filterCat === 'none' ? !i.category_id : i.category_id === state.filterCat)) &&
-    (!state.filterSource || i.source === state.filterSource));
+    (!state.filterSource || i.source === state.filterSource) && doneOk(i));
+}
+
+// "Riscopri": ogni giorno un contenuto non ancora fatto, salvato da almeno 3 giorni.
+function rediscoverItem() {
+  const pool = state.all.filter((i) => !i.fatto && Date.now() - new Date(i.created_at) > 3 * 86400000);
+  if (!pool.length) return null;
+  const day = Math.floor(Date.now() / 86400000);
+  return pool[day % pool.length];
+}
+function renderRediscover() {
+  const el = $('#rediscover');
+  const plain = !state.results && state.filterCat === null && !state.filterSource && !state.filterDone;
+  const i = plain ? rediscoverItem() : null;
+  if (!i) { el.hidden = true; return; }
+  const src = imgFor(i);
+  el.innerHTML = `${src ? `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer">` : `<span class="rd-ph">${icon(SOURCE_ICON[i.source] || 'globe')}</span>`}
+    <div class="rd-text">
+      <div class="rd-kicker">Riscopri · salvato il ${fmtDate(i.created_at)}</div>
+      <div class="rd-title">${esc(titleOf(i))}</div>
+      <div class="row"><button class="btn small-btn primary" data-rd="open" type="button">Apri</button>
+      <button class="btn small-btn" data-rd="done" type="button">${icon('check')}Fatto</button></div>
+    </div>`;
+  el.hidden = false;
+  el.onclick = async (e) => {
+    const b = e.target.closest('[data-rd]');
+    if (!b) return;
+    if (b.dataset.rd === 'open') openItem(i.id);
+    else { await setDone(i, true); }
+  };
+}
+async function setDone(i, value) {
+  const { error } = await state.sb.from('items').update({ fatto: value }).eq('id', i.id);
+  if (error) return toast('Errore: ' + error.message);
+  toast(value ? 'Segnato come fatto ✓' : 'Rimesso tra le cose da fare');
+  await refresh();
 }
 
 function render() {
@@ -363,12 +453,16 @@ function render() {
     state.categories.map((c) => chip(c.id, c.name, counts.get(c.id) || 0, catHue(c.name))).join('') +
     (none ? chip('none', 'Senza categoria', none, 220) : '');
 
+  renderRediscover();
   const items = visibleItems();
   $('#list-info').textContent = state.results ? `${items.length} risultat${items.length === 1 ? 'o' : 'i'} per “${state.query.trim()}”` : '';
-  $('#list').innerHTML = items.length ? items.map(cardHtml).join('') : emptyHtml();
-  signImages(items).then(() => {
+  const related = state.results ? state.related.filter(doneOk) : [];
+  $('#list').innerHTML = (items.length || related.length ? items.map(cardHtml).join('') : emptyHtml()) +
+    (related.length ? `<div class="related-head">${icon('spark')}Collegati alla tua ricerca</div>` + related.map(cardHtml).join('') : '');
+  const all = items.concat(related);
+  signImages(all).then(() => {
     for (const el of document.querySelectorAll('#list .card')) {
-      const it = items.find((x) => x.id === el.dataset.id);
+      const it = all.find((x) => x.id === el.dataset.id);
       const img = el.querySelector('img');
       const src = it && imgFor(it);
       if (img && src && img.getAttribute('src') !== src) img.src = src;
@@ -399,23 +493,23 @@ function cardHtml(i) {
   const pending = i.status === 'in_attesa';
   const hue = i.category_id ? catHue(catName(i.category_id)) : 220;
   const foot = `<div class="card-foot">${pending ? '<em>Analisi in corso…</em>' : `<span>${esc(i.author || '')}</span>`}<span>${fmtDate(i.created_at)}</span></div>`;
-  const recipe = i.recipe ? `<span class="recipe-flag">${icon('chef')}Ricetta</span>` : '';
+  const recipe = (i.recipe ? `<span class="recipe-flag">${icon('chef')}Ricetta</span>` : '') + (i.fatto ? `<span class="done-flag">${icon('check')}Fatto</span>` : '');
   if (!src) {
     // senza immagine: foglietto colorato con l'inizio del testo
     // il testo sotto il titolo, senza ripetere la prima riga se è uguale al titolo
     let text = i.note || i.description || '';
     if (i.title && text.trim().startsWith(i.title.trim())) text = text.trim().slice(i.title.trim().length).trim();
-    return `<article class="card note-card" data-id="${i.id}" tabindex="0" style="--hue:${hue}">
+    return `<article class="card note-card ${i.fatto ? 'is-done' : ''}" data-id="${i.id}" tabindex="0" style="--hue:${hue}">
       <div class="card-body">
         <span class="src-inline">${icon(SOURCE_ICON[i.source] || 'globe')}${esc(SOURCE_LABEL[i.source] || i.source)}</span>
         <h3>${esc(titleOf(i))}</h3>
         ${text ? `<p class="note-text">${esc(text)}</p>` : ''}
-        <div class="row" style="margin:6px 0 10px">${catPill(i.category_id)}${i.recipe ? '<span class="pill" style="--hue:150">Ricetta</span>' : ''}</div>
+        <div class="row" style="margin:6px 0 10px">${catPill(i.category_id)}${i.recipe ? '<span class="pill" style="--hue:150">Ricetta</span>' : ''}${i.fatto ? `<span class="done-flag">${icon('check')}Fatto</span>` : ''}</div>
         ${foot}
       </div>
     </article>`;
   }
-  return `<article class="card" data-id="${i.id}" tabindex="0" style="--hue:${hue}">
+  return `<article class="card ${i.fatto ? 'is-done' : ''}" data-id="${i.id}" tabindex="0" style="--hue:${hue}">
     <div class="thumb"><img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('empty');this.outerHTML='${icon(SOURCE_ICON[i.source] || 'globe').replace(/"/g, '&quot;')}'">${srcBadge(i.source)}${recipe}</div>
     <div class="card-body">
       ${catPill(i.category_id)}
@@ -454,6 +548,7 @@ function recipeHtml(i) {
     ${info.length ? `<div class="recipe-info">${info.map(([k, v]) => `<span><b>${esc(k)}</b>${esc(v)}</span>`).join('')}</div>` : ''}
     ${r.ingredienti?.length ? `<h4>Ingredienti</h4><ul class="ingredients">${r.ingredienti.map((x) => `<li><label><input type="checkbox"> <span>${esc(x)}</span></label></li>`).join('')}</ul>` : ''}
     ${r.passaggi?.length ? `<h4>Procedimento</h4><ol class="steps">${r.passaggi.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
+    <button class="btn small-btn" id="item-shop" type="button">${icon('cart')}Aggiungi alla lista della spesa</button>
     <p class="muted small">${r.fonte === 'sito' ? 'Ricetta letta dal sito.' : 'Ricetta estratta dal testo con l’IA: controlla le quantità.'}</p>
   </section>`;
 }
@@ -475,6 +570,7 @@ async function openItem(id) {
     ${src ? `<div class="detail-hero" style="--hue:${hue}"><img src="${esc(src)}" alt="" referrerpolicy="no-referrer" onerror="this.parentNode.remove()"></div>` : ''}
     <h2 class="detail-title">${esc(titleOf(i))}</h2>
     <div class="detail-meta">${catPill(i.category_id)}${i.author ? `<span>${esc(i.author)}</span>·` : ''}<span>salvato il ${fmtDate(i.created_at)}</span></div>
+    ${i.luogo ? `<p class="place-line">${icon('mappin')}<span>${esc(i.luogo)}</span>${i.lat != null ? '<button class="btn small-btn" id="item-map" type="button">Vedi sulla mappa</button>' : ''}</p>` : ''}
     ${i.status_note ? `<p class="warn">${esc(i.status_note)}</p>` : ''}
     ${i.url ? `<a class="btn primary block" href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Apri l'originale</a>` : ''}
     ${recipeHtml(i)}
@@ -491,6 +587,7 @@ async function openItem(id) {
       ${isRecipeCat(i.category_id) && !i.recipe ? `<button class="btn" id="item-recipe" type="button">${icon('chef')}Estrai ricetta</button>` : ''}
       ${i.image_path ? `<button class="btn" id="item-ocr" type="button">${icon('scan')}${i.ocr_text == null ? 'Leggi testo' : 'Rileggi testo'}</button>` : ''}
       <button class="btn" id="item-reprocess" type="button">${icon('refresh')}Rianalizza</button>
+      <button class="btn ${i.fatto ? 'is-done' : ''}" id="item-done" type="button">${icon('check')}${i.fatto ? 'Fatto' : 'Segna come fatto'}</button>
       <button class="btn danger" id="item-delete" type="button">${icon('trash')}Elimina</button>
     </div>`;
   const dlg = $('#dlg-item');
@@ -530,6 +627,9 @@ async function openItem(id) {
     catch (err) { toast('Analisi non riuscita: ' + (err.message || err)); }
     await refresh(); openItem(i.id);
   };
+  $('#item-done').onclick = async () => { await setDone(i, !i.fatto); openItem(i.id); };
+  if ($('#item-shop')) $('#item-shop').onclick = async () => { await addToShopping(i.recipe); };
+  if ($('#item-map')) $('#item-map').onclick = () => { $('#dlg-item').close(); openMap(i.id); };
   $('#item-delete').onclick = async () => {
     if (!confirm('Eliminare definitivamente questo contenuto da Albo?')) return;
     const { error } = await state.sb.from('items').delete().eq('id', i.id);
@@ -671,6 +771,138 @@ async function handleShare(share) {
   }
 }
 
+// ---------- lista della spesa ----------
+
+const norm = (t) => (t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const UNIT = '(kg|g|gr|grammi|mg|l|litri|litro|ml|cl|dl|cucchiai|cucchiaio|cucchiaini|cucchiaino|tazze|tazza|bicchieri|bicchiere|pz|pezzi|spicchi|spicchio|fogli|foglie|bustine|bustina)';
+const RE_QTY_FIRST = new RegExp('^(\\d+(?:[.,]\\d+)?)\\s*' + UNIT + '?\\.?\\s+(?:di\\s+|d\u2019|d\')?(.+)$', 'i');
+const RE_QTY_LAST = new RegExp('^(.+?)\\s+(\\d+(?:[.,]\\d+)?)\\s*' + UNIT + '?$', 'i');
+const normUnit = (u) => ({ gr: 'g', grammi: 'g', litro: 'l', litri: 'l' }[u] || u);
+
+// "400 g di mascarpone" / "Spaghetti 320 g" / "2 uova" -> quantità, unità, nome
+export function parseIngredient(t) {
+  const x = (t || '').trim().replace(/\s+/g, ' ');
+  let m = x.match(RE_QTY_FIRST);
+  if (m) return { qty: parseFloat(m[1].replace(',', '.')), unit: normUnit((m[2] || '').toLowerCase()), name: m[3].trim() };
+  m = x.match(RE_QTY_LAST);
+  if (m) return { qty: parseFloat(m[2].replace(',', '.')), unit: normUnit((m[3] || '').toLowerCase()), name: m[1].trim() };
+  return { qty: null, unit: '', name: x };
+}
+const ingKey = (p) => norm(p.name).replace(/\([^)]*\)/g, '').replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim() + '|' + p.unit;
+export const fmtIngredient = (p) => (p.qty == null ? p.name : `${+p.qty.toFixed(2)}${p.unit ? ' ' + p.unit + ' di' : ''} ${p.name}`);
+
+async function loadShopping() {
+  const { data, error } = await state.sb.from('shopping_items').select('*').order('created_at');
+  if (error) { toast('Lista della spesa non disponibile: ' + error.message); return; }
+  state.shop = data;
+}
+
+// Aggiunge gli ingredienti di una ricetta, sommando quelli uguali già in lista (es. 200 g + 100 g di farina).
+async function addToShopping(recipe) {
+  if (!recipe?.ingredienti?.length) return;
+  await loadShopping();
+  let added = 0, merged = 0;
+  for (const ing of recipe.ingredienti) {
+    const p = parseIngredient(ing);
+    const k = ingKey(p);
+    const ex = p.qty != null && state.shop.find((x) => !x.fatto && (() => { const q = parseIngredient(x.testo); return q.qty != null && ingKey(q) === k; })());
+    if (ex) {
+      const q = parseIngredient(ex.testo);
+      const testo = fmtIngredient({ ...q, qty: q.qty + p.qty });
+      await state.sb.from('shopping_items').update({ testo, ricetta: [...new Set([...(ex.ricetta || '').split(' + '), recipe.nome].filter(Boolean))].join(' + ') }).eq('id', ex.id);
+      ex.testo = testo; merged++;
+    } else {
+      const { data } = await state.sb.from('shopping_items').insert({ testo: ing, ricetta: recipe.nome || null }).select().single();
+      if (data) state.shop.push(data);
+      added++;
+    }
+  }
+  toast(`Lista della spesa: ${added} aggiunti${merged ? `, ${merged} sommati a quelli già presenti` : ''}`, 4000);
+}
+
+function renderShopping() {
+  $('#shop-list').innerHTML = state.shop.length ? state.shop.map((x) => `
+    <li data-id="${x.id}">
+      <label><input type="checkbox" ${x.fatto ? 'checked' : ''}><span>${esc(x.testo)}${x.ricetta ? `<span class="from">${esc(x.ricetta)}</span>` : ''}</span></label>
+      <button class="icon-btn small" data-del type="button" aria-label="Togli">${icon('x')}</button>
+    </li>`).join('') : '<li class="empty">La lista è vuota. Apri una ricetta e premi “Aggiungi alla lista della spesa”.</li>';
+}
+
+// ---------- mappa (OpenStreetMap + Leaflet, gratuiti) ----------
+
+let leafletReady = null, mapObj = null, mapLayer = null;
+function loadLeaflet() {
+  if (!leafletReady) {
+    leafletReady = new Promise((ok, ko) => {
+      const l = document.createElement('link');
+      l.rel = 'stylesheet'; l.href = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';
+      document.head.appendChild(l);
+      const sc = document.createElement('script');
+      sc.src = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js';
+      sc.onload = () => ok(window.L);
+      sc.onerror = () => { leafletReady = null; ko(new Error('Leaflet')); };
+      document.head.appendChild(sc);
+    });
+  }
+  return leafletReady;
+}
+
+async function openMap(focusId) {
+  $('#dlg-map').showModal();
+  const places = state.all.filter((i) => i.lat != null && i.lon != null);
+  $('#map-info').textContent = places.length
+    ? `${places.length} ${places.length === 1 ? 'posto' : 'posti'} dai tuoi salvati. Tocca un segnaposto per aprirlo.`
+    : 'Ancora nessun posto. Quando salvi ristoranti, locali o mete di viaggio, Albo li mette qui da solo.';
+  let L;
+  try { L = await loadLeaflet(); } catch { $('#map-info').textContent = 'Mappa non disponibile: controlla la connessione.'; return; }
+  if (!mapObj) {
+    mapObj = L.map('map');
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(mapObj);
+    mapLayer = L.layerGroup().addTo(mapObj);
+  }
+  mapLayer.clearLayers();
+  const markers = new Map();
+  for (const i of places) {
+    const hue = i.category_id ? catHue(catName(i.category_id)) : 220;
+    const m = L.circleMarker([i.lat, i.lon], { radius: 9, color: '#fff', weight: 2, fillColor: `hsl(${hue} 70% 50%)`, fillOpacity: 1 })
+      .bindPopup(`<div class="map-pop"><strong>${esc(titleOf(i))}</strong><div class="small">${esc(i.luogo || '')}</div><button data-open="${i.id}" type="button">Apri</button></div>`);
+    mapLayer.addLayer(m);
+    markers.set(i.id, m);
+  }
+  setTimeout(() => {
+    mapObj.invalidateSize();
+    const f = places.find((p) => p.id === focusId);
+    if (f) { mapObj.setView([f.lat, f.lon], 15); markers.get(f.id)?.openPopup(); }
+    else if (places.length) mapObj.fitBounds(places.map((p) => [p.lat, p.lon]), { padding: [40, 40], maxZoom: 14 });
+    else mapObj.setView([41.9, 12.5], 5);
+  }, 200);
+}
+
+// ---------- import dei salvati (file "scarica i tuoi dati") ----------
+
+export function extractImportLinks(text) {
+  const t = (text || '').replace(/\\\//g, '/');
+  const re = /https?:\/\/(?:www\.)?(?:instagram\.com\/(?:[\w.]+\/)?(?:p|reel|reels|tv)\/[\w-]+|tiktok\.com\/@[\w.-]+\/video\/\d+|tiktokv\.com\/share\/video\/\d+|vm\.tiktok\.com\/\w+)\/?/gi;
+  return [...new Set((t.match(re) || []).map(cleanUrl))];
+}
+
+async function importFiles(files) {
+  let links = [];
+  for (const f of files) links = links.concat(extractImportLinks(await f.text()));
+  links = [...new Set(links)];
+  const have = new Set(state.all.map((i) => i.url));
+  const nuovi = links.filter((u) => !have.has(u));
+  if (!links.length) return toast('Non ho trovato link di Instagram o TikTok in questo file.', 5000);
+  if (!nuovi.length) return toast(`Tutti i ${links.length} link erano già in Albo.`, 4000);
+  for (let k = 0; k < nuovi.length; k += 200) {
+    const rows = nuovi.slice(k, k + 200).map((url) => ({ url, source: detectSource(url), status: 'in_attesa' }));
+    const { error } = await state.sb.from('items').insert(rows);
+    if (error) return toast('Errore durante l\u2019import: ' + error.message, 6000);
+  }
+  toast(`Importati ${nuovi.length} contenuti. Il PC li analizza con calma (circa 20 al minuto) mentre Albo è aperto.`, 7000);
+  await refresh();
+}
+
 // ---------- avvio ----------
 
 async function enterApp() {
@@ -686,7 +918,13 @@ function bindUi() {
     const f = e.target;
     $('#login-error').hidden = true;
     const { error } = await state.sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.password.value });
-    if (error) { $('#login-error').textContent = 'Accesso non riuscito: controlla email e password.'; $('#login-error').hidden = false; return; }
+    if (error) {
+      $('#login-error').textContent = error.code === 'invalid_credentials' || /invalid login/i.test(error.message)
+        ? 'Accesso non riuscito: email o password non corrispondono a quelle dell’utente creato in Supabase.'
+        : 'Accesso non riuscito: ' + error.message;
+      $('#login-error').hidden = false;
+      return;
+    }
     f.password.value = '';
     const pending = sessionStorage.getItem('albo-pending-share');
     sessionStorage.removeItem('albo-pending-share');
@@ -695,7 +933,54 @@ function bindUi() {
     if (share) handleShare(share); else enterApp();
   };
 
-  $('#btn-logout').onclick = async () => { await state.sb.auth.signOut(); state.all = []; show('login'); };
+  $('#btn-logout').onclick = async () => { $('#dlg-more').close(); await state.sb.auth.signOut(); state.all = []; show('login'); };
+  $('#btn-more').onclick = () => $('#dlg-more').showModal();
+  $('#btn-map').onclick = () => openMap();
+  $('#map').onclick = (e) => { const b = e.target.closest('[data-open]'); if (b) { $('#dlg-map').close(); openItem(b.dataset.open); } };
+  $('#btn-shop').onclick = async () => { state.shop = []; renderShopping(); $('#dlg-shop').showModal(); await loadShopping(); renderShopping(); };
+  $('#shop-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const testo = e.target.testo.value.trim();
+    if (!testo) return;
+    const { data, error } = await state.sb.from('shopping_items').insert({ testo }).select().single();
+    if (error) return toast('Errore: ' + error.message);
+    state.shop.push(data); e.target.reset(); renderShopping();
+  };
+  $('#shop-list').onchange = async (e) => {
+    const li = e.target.closest('li[data-id]'); if (!li) return;
+    const x = state.shop.find((y) => y.id === li.dataset.id);
+    x.fatto = e.target.checked;
+    await state.sb.from('shopping_items').update({ fatto: x.fatto }).eq('id', x.id);
+  };
+  $('#shop-list').onclick = async (e) => {
+    const b = e.target.closest('[data-del]'); if (!b) return;
+    const id = b.closest('li').dataset.id;
+    await state.sb.from('shopping_items').delete().eq('id', id);
+    state.shop = state.shop.filter((y) => y.id !== id); renderShopping();
+  };
+  $('#shop-clear-done').onclick = async () => {
+    const ids = state.shop.filter((y) => y.fatto).map((y) => y.id);
+    if (!ids.length) return;
+    await state.sb.from('shopping_items').delete().in('id', ids);
+    state.shop = state.shop.filter((y) => !y.fatto); renderShopping();
+  };
+  $('#shop-clear-all').onclick = async () => {
+    if (!state.shop.length || !confirm('Svuotare tutta la lista della spesa?')) return;
+    await state.sb.from('shopping_items').delete().in('id', state.shop.map((y) => y.id));
+    state.shop = []; renderShopping();
+  };
+  $('#import-files').onchange = async (e) => {
+    const files = [...e.target.files]; e.target.value = '';
+    if (!files.length) return;
+    $('#dlg-more').close();
+    toast('Leggo il file…', 4000);
+    try { await importFiles(files); } catch (err) { toast('Import non riuscito: ' + (err.message || err)); }
+  };
+  const bm = $('#bookmarklet');
+  const base = location.origin + location.pathname;
+  bm.href = `javascript:(function(){window.open('${base}?url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title),'_blank')})()`;
+  bm.onclick = (e) => { e.preventDefault(); toast('Trascina il pulsante nella barra dei preferiti, non cliccarlo qui.', 4000); };
+  $('#filter-done').onchange = (e) => { state.filterDone = e.target.value; render(); };
   $('#share-open').onclick = () => enterApp();
 
   const dz = $('#add-form .dropzone');

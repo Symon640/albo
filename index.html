@@ -77,11 +77,17 @@
           <button id="btn-add" class="btn primary desktop-only" type="button">
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Aggiungi
           </button>
+          <button id="btn-map" class="icon-btn" type="button" aria-label="Mappa dei posti salvati" title="Mappa dei posti">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg>
+          </button>
+          <button id="btn-shop" class="icon-btn" type="button" aria-label="Lista della spesa" title="Lista della spesa">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2 3h3l2.6 12.2a2 2 0 0 0 2 1.6h8.3a2 2 0 0 0 2-1.5L22 7H6"/></svg>
+          </button>
           <button id="btn-cats" class="icon-btn" type="button" aria-label="Gestisci categorie" title="Gestisci categorie">
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
           </button>
-          <button id="btn-logout" class="icon-btn" type="button" aria-label="Esci" title="Esci">
-            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
+          <button id="btn-more" class="icon-btn" type="button" aria-label="Altro: importa, salva dal PC, esci" title="Altro">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>
           </button>
         </div>
       </div>
@@ -102,11 +108,20 @@
             <option value="immagine">Immagini</option>
           </select>
         </label>
+        <label class="source-select">
+          <span class="sr-only">Filtra Da fare / Fatti</span>
+          <select id="filter-done">
+            <option value="">Tutti</option>
+            <option value="todo">Da fare</option>
+            <option value="done">Fatti</option>
+          </select>
+        </label>
       </div>
     </header>
     <main>
       <p id="list-info" class="list-info" role="status"></p>
       <p id="ocr-info" class="ocr-info" role="status" hidden></p>
+      <section id="rediscover" class="rediscover" hidden></section>
       <div id="list" class="grid"></div>
     </main>
     <button id="fab-add" class="fab mobile-only" type="button" aria-label="Aggiungi">
@@ -160,6 +175,60 @@
       <button class="btn primary" type="submit">Crea</button>
     </form>
     <ul id="cat-list" class="cat-list"></ul>
+  </dialog>
+
+  <!-- Lista della spesa -->
+  <dialog id="dlg-shop" class="sheet wide">
+    <div class="dlg-head">
+      <h2>Lista della spesa</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Chiudi"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <form id="shop-form" class="row">
+      <input name="testo" placeholder="Aggiungi qualcosa, es. 1 kg di farina" required aria-label="Nuovo elemento">
+      <button class="btn primary" type="submit">Aggiungi</button>
+    </form>
+    <ul id="shop-list" class="shop-list"></ul>
+    <div class="row end">
+      <button id="shop-clear-done" class="btn small-btn" type="button">Togli quelli presi</button>
+      <button id="shop-clear-all" class="btn small-btn danger" type="button">Svuota</button>
+    </div>
+  </dialog>
+
+  <!-- Mappa -->
+  <dialog id="dlg-map" class="sheet map-sheet">
+    <div class="dlg-head">
+      <h2>I tuoi posti</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Chiudi"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <p id="map-info" class="muted small"></p>
+    <div id="map" class="map"></div>
+  </dialog>
+
+  <!-- Altro -->
+  <dialog id="dlg-more" class="sheet wide">
+    <div class="dlg-head">
+      <h2>Altro</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Chiudi"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <section class="more-block">
+      <h3>Importa i salvati di Instagram o TikTok</h3>
+      <p class="muted small">Scarica i tuoi dati dall'app (Instagram: Impostazioni &rarr; Centro gestione account &rarr; Le tue informazioni &rarr; Esporta le tue informazioni, scegli "Salvati" e formato JSON. TikTok: Impostazioni &rarr; Account &rarr; Scarica i tuoi dati, formato JSON). Quando arriva il file, estrai lo zip e scegli qui il file dei salvati (es. <code>saved_posts.json</code> o <code>user_data_tiktok.json</code>).</p>
+      <label class="dropzone">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+        <span><strong>Scegli il file da importare</strong><small>Albo prende solo i link ai post: il PC li analizza con calma</small></span>
+        <input id="import-files" type="file" accept=".json,.html,.htm,.txt" multiple>
+      </label>
+    </section>
+    <section class="more-block desktop-only">
+      <h3>Salva dal PC con un clic</h3>
+      <p class="muted small">Trascina questo pulsante nella barra dei preferiti del browser. Quando sei su una pagina da salvare, cliccalo: si apre Albo e la salva.</p>
+      <a id="bookmarklet" class="btn bookmarklet" href="#">+ Salva in Albo</a>
+    </section>
+    <section class="more-block">
+      <button id="btn-logout" class="btn block" type="button">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Esci da Albo
+      </button>
+    </section>
   </dialog>
 
   <div id="toast" class="toast" role="status" hidden></div>
