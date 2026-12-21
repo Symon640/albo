@@ -778,6 +778,55 @@ async function readShare() {
   return share;
 }
 
+// Dopo una condivisione: scegli tu la categoria, se quella trovata da Albo non va bene.
+function renderShareCats(saved) {
+  const cur = saved[0].item.category_id;
+  const chip = (c) => `<button class="chip ${c.id === cur ? 'active' : ''}" type="button" data-pick="${c.id}" style="--hue:${catHue(c.name)}" aria-pressed="${c.id === cur}"><span class="dot"></span>${esc(c.name)}</button>`;
+  $('#share-cat-list').innerHTML = state.categories.map(chip).join('') + '<button class="chip new" type="button" data-pick="new">+ Nuova categoria</button>';
+  $('#share-cats').hidden = false;
+  $('#share-cat-list').onclick = async (e) => {
+    const b = e.target.closest('[data-pick]');
+    if (!b) return;
+    let id = b.dataset.pick;
+    if (id === 'new') {
+      const name = (prompt('Nome della nuova categoria:') || '').trim();
+      if (!name) return;
+      const ex = state.categories.find((c) => c.name.toLowerCase() === name.toLowerCase());
+      if (ex) id = ex.id;
+      else {
+        const { data, error } = await state.sb.from('categories').insert({ name, keywords: [] }).select('id,name,keywords').single();
+        if (error) return toast('Errore: ' + error.message);
+        state.categories.push(data);
+        state.categories.sort((x, y) => x.name.localeCompare(y.name));
+        id = data.id;
+      }
+    }
+    const cat = state.categories.find((c) => c.id === id);
+    if (!cat) return;
+    for (const r of saved) {
+      // "bloccata": l'IA non la cambierà più
+      const { error } = await state.sb.from('items').update({ category_id: id, category_locked: true }).eq('id', r.item.id);
+      if (error) return toast('Errore: ' + error.message);
+      Object.assign(r.item, { category_id: id, category_locked: true });
+      r.category = cat.name;
+    }
+    $('#share-status').textContent = `Spostato in “${cat.name}” ✓`;
+    $('#share-card').innerHTML = saved.map((r) => smallCardHtml(r.item, r.category)).join('');
+    renderShareCats(saved);
+    // se ora è una ricetta, provo a estrarre ingredienti e passaggi
+    if (norm(cat.name) === 'ricette') {
+      for (const r of saved) {
+        if (r.item.recipe) continue;
+        try {
+          const x = await processItem(r.item.id, { recat: true });
+          if (x.item) Object.assign(r.item, x.item);
+          if (x.item?.recipe) $('#share-status').textContent = `Spostato in “${cat.name}” ✓ · ricetta con ${x.item.recipe.ingredienti.length} ingredienti`;
+        } catch { /* la categoria resta comunque cambiata */ }
+      }
+    }
+  };
+}
+
 async function handleShare(share) {
   show('share');
   const files = share.files || [];
@@ -787,6 +836,7 @@ async function handleShare(share) {
   $('#share-status').textContent = 'Salvataggio in corso…';
   $('#share-card').innerHTML = '';
   $('#share-note-form').hidden = true;
+  $('#share-cats').hidden = true;
   if (!url && !note && !files.length) { $('#share-status').textContent = 'Non ho trovato niente da salvare.'; return; }
   try {
     await Promise.all([loadCategories(), loadItems()]);
@@ -808,6 +858,7 @@ async function handleShare(share) {
     await signImages(saved.map((r) => r.item));
     await loadCategories().catch(() => {});
     $('#share-card').innerHTML = saved.map((r) => smallCardHtml(r.item, r.category)).join('');
+    renderShareCats(saved);
     const form = $('#share-note-form');
     form.hidden = false;
     form.note.value = saved[0].item.note || '';

@@ -456,3 +456,9 @@ dialog::backdrop { background: rgba(20, 21, 31, .45); backdrop-filter: blur(3px)
 .servings .icon-btn { width: 34px; height: 34px; font-size: 1.2rem; font-weight: 600; }
 .servings input { width: 64px; text-align: center; font: inherit; font-weight: 700; padding: 6px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
 .servings small { flex-basis: 100%; }
+
+/* scelta della categoria dopo la condivisione */
+.share-cats { text-align: left; margin: 14px 0 6px; }
+.share-cats-label { font-size: .85rem; font-weight: 600; color: var(--muted); margin: 0 0 8px; }
+.share-cat-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.share-cat-list .chip.new { border-style: dashed; }
