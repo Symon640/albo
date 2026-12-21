@@ -365,6 +365,7 @@ async function runOcrQueue() {
   if (!IS_PC || bgRunning || !state.user) return;
   bgRunning = true;
   let done = 0;
+  let limiti = 0;
   const info = (t) => { $('#ocr-info').textContent = t; $('#ocr-info').hidden = !t; };
   try {
     for (let guard = 0; guard < 2000; guard++) {
@@ -385,8 +386,17 @@ async function runOcrQueue() {
       } else if (trad.length) {
         info(`Traduco le ricette in italiano… (${trad.length} da fare)`);
         const it = trad[0];
-        try { const r = await processItem(it.id, { translate: true }); if (r.skipped) bgFailed.add('t' + it.id); else Object.assign(it, r.item); done++; } catch { bgFailed.add('t' + it.id); }
-        await sleep(2500);
+        let pausa = 7000; // limiti gratuiti di Groq: poche richieste al minuto
+        try {
+          const r = await processItem(it.id, { translate: true });
+          if (!r.skipped) { Object.assign(it, r.item); done++; limiti = 0; }
+          else if (/limite gratuito/.test(r.motivo || '')) {
+            // limite al minuto: aspetto e riprovo. Se continua è quello del giorno: mi fermo fino alla prossima apertura.
+            if (++limiti <= 3) { info('Traduzioni in pausa per un minuto (limite gratuito dell’IA)…'); pausa = 65000; }
+            else trad.forEach((x) => bgFailed.add('t' + x.id));
+          } else bgFailed.add('t' + it.id);
+        } catch { bgFailed.add('t' + it.id); }
+        await sleep(pausa);
       } else if (old.length) {
         info(`Cerco i luoghi per la mappa… (${old.length} da fare)`);
         const it = old[0];
@@ -597,6 +607,13 @@ function recipeHtml(i) {
   </section>`;
 }
 
+// testo sicuro con i link cliccabili
+export const linkify = (t) => esc(t).replace(/https?:\/\/[^\s<]+/g, (u) => {
+  const fine = u.match(/(?:&quot;|&#39;|&gt;|[.,;:!?)\]])+$/)?.[0] || '';
+  const l = u.slice(0, u.length - fine.length);
+  return `<a href="${l}" target="_blank" rel="noopener noreferrer">${l}</a>${fine}`;
+});
+
 async function openItem(id) {
   const i = findItem(id);
   if (!i) return;
@@ -618,7 +635,7 @@ async function openItem(id) {
     ${i.status_note ? `<p class="warn">${esc(i.status_note)}</p>` : ''}
     ${i.url ? `<a class="btn primary block" href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Apri l'originale</a>` : ''}
     ${recipeHtml(i)}
-    ${i.description ? `<div class="section"><h4>Didascalia / descrizione</h4><p class="desc">${esc(i.description)}</p></div>` : ''}
+    ${i.description ? `<div class="section"><h4>Didascalia / descrizione</h4><p class="desc">${linkify(i.description)}</p></div>` : ''}
     ${i.ocr_text ? `<div class="section"><h4>Testo nell'immagine</h4><p class="desc">${esc(i.ocr_text)}</p></div>` : ''}
     ${topics.length ? `<div class="section"><h4>Argomenti</h4><div class="topics">${topics.map((t) => `<span>${esc(t)}</span>`).join('')}</div></div>` : ''}
     <div class="section">
