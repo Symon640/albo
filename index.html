@@ -94,8 +94,11 @@
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>
           </button>
         </div>
+        <button id="btn-filters" class="icon-btn mobile-only" type="button" aria-label="Filtri" aria-expanded="false" aria-controls="filters">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+        </button>
       </div>
-      <div class="filters">
+      <div id="filters" class="filters">
         <nav id="cat-chips" class="chips" aria-label="Categorie"></nav>
         <label class="source-select">
           <span class="sr-only">Filtra per fonte</span>
@@ -229,10 +232,31 @@
       <a id="bookmarklet" class="btn bookmarklet" href="#">+ Salva in Albo</a>
     </section>
     <section class="more-block">
+      <h3>Trova i doppioni</h3>
+      <p class="muted small">Mette a confronto i contenuti con lo stesso link e lo stesso titolo. Decidi tu cosa eliminare.</p>
+      <button id="btn-dups" class="btn" type="button">Confronta i doppioni</button>
+    </section>
+    <section class="more-block">
+      <h3>Copia di sicurezza</h3>
+      <p class="muted small">Salva su questo dispositivo un file con tutti i contenuti, le note, le ricette, le categorie e la lista della spesa.</p>
+      <label class="check-line"><input id="backup-img" type="checkbox" checked> Comprendi le immagini (file più grande)</label>
+      <button id="btn-backup" class="btn" type="button">Scarica una copia</button>
+    </section>
+    <section class="more-block">
       <button id="btn-logout" class="btn block" type="button">
         <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Esci da Albo
       </button>
     </section>
+  </dialog>
+
+  <!-- Doppioni -->
+  <dialog id="dlg-dups" class="sheet dups-sheet">
+    <div class="dlg-head">
+      <h2>Doppioni</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Chiudi"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <p id="dups-info" class="muted small" role="status"></p>
+    <div id="dups-list"></div>
   </dialog>
 
   <div id="toast" class="toast" role="status" hidden></div>

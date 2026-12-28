@@ -199,6 +199,7 @@ async function refresh({ search = true } = {}) {
     await Promise.all([loadCategories(), loadItems()]);
     if (search) await runSearch();
     render();
+    if ($('#dlg-dups').open) renderDups();
     runOcrQueue();
   } catch (e) {
     toast('Impossibile caricare i dati: ' + (e.message || e));
@@ -706,12 +707,18 @@ async function openItem(id) {
   if ($('#item-shop')) $('#item-shop').onclick = async () => { await addToShopping(i.recipe, servBox ? servN() : null); };
   if ($('#item-map')) $('#item-map').onclick = () => { $('#dlg-item').close(); openMap(i.id); };
   $('#item-delete').onclick = async () => {
-    if (!confirm('Eliminare definitivamente questo contenuto da Albo?')) return;
-    const { error } = await state.sb.from('items').delete().eq('id', i.id);
-    if (error) return toast('Errore: ' + error.message);
-    if (i.image_path) await state.sb.storage.from(BUCKET).remove([i.image_path]);
-    dlg.close(); toast('Eliminato'); refresh();
+    if (await deleteItem(i, 'Eliminare definitivamente questo contenuto da Albo?')) dlg.close();
   };
+}
+
+async function deleteItem(i, domanda) {
+  if (!confirm(domanda)) return false;
+  const { error } = await state.sb.from('items').delete().eq('id', i.id);
+  if (error) { toast('Errore: ' + error.message); return false; }
+  if (i.image_path) await state.sb.storage.from(BUCKET).remove([i.image_path]);
+  toast('Eliminato');
+  await refresh();
+  return true;
 }
 
 // ---------- gestione categorie ----------
@@ -1111,6 +1118,118 @@ async function importFiles(files) {
   await refresh();
 }
 
+// ---------- copia di sicurezza ----------
+
+const blobToDataUrl = (b) => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ko(r.error); r.readAsDataURL(b); });
+
+// legge una tabella intera, a blocchi (il database ne dà al massimo 1000 per volta)
+async function readAll(table, cols) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await state.sb.from(table).select(cols).order('id').range(from, from + 999);
+    if (error) throw error;
+    out.push(...data);
+    if (data.length < 1000) return out;
+  }
+}
+
+async function downloadBackup(withImages, onStep) {
+  onStep('Leggo i contenuti…');
+  const [contenuti, categorie, spesa] = await Promise.all([
+    readAll('items', ITEM_COLS + ',extracted_text'), readAll('categories', 'id,name,keywords'), readAll('shopping_items', '*'),
+  ]);
+  const testa = JSON.stringify({ app: 'albo', versione: 1, creata: new Date().toISOString(), categorie, lista_spesa: spesa, contenuti });
+  const parti = [testa.slice(0, -1), ',"immagini":{'];
+  const paths = withImages ? contenuti.map((i) => i.image_path).filter(Boolean) : [];
+  let fatte = 0, perse = 0, next = 0, prima = true;
+  const lavora = async () => {
+    while (next < paths.length) {
+      const p = paths[next++];
+      try {
+        const { data, error } = await state.sb.storage.from(BUCKET).download(p);
+        if (error) throw error;
+        const url = await blobToDataUrl(data);
+        parti.push((prima ? '' : ',') + JSON.stringify(p) + ':' + JSON.stringify(url));
+        prima = false;
+      } catch { perse++; }
+      onStep(`Immagini: ${++fatte} di ${paths.length}…`);
+    }
+  };
+  await Promise.all([1, 2, 3, 4].map(lavora));
+  parti.push('}}');
+  const blob = new Blob(parti, { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `albo-copia-${new Date().toLocaleDateString('sv-SE')}.json`;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  return { contenuti: contenuti.length, immagini: paths.length - perse, perse, mb: blob.size / 1048576 };
+}
+
+// ---------- doppioni ----------
+
+const titleWords = (t) => [...new Set((t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z0-9]+/).filter(Boolean))];
+// Doppione = stesso link e stesso titolo, oppure un titolo che contiene tutte le parole dell'altro
+// ("Adobe Photoshop" e "Adobe Photoshop 2025"). Un post con più ricette diverse non è un doppione.
+export function findDuplicates(items) {
+  const byUrl = new Map();
+  for (const i of items) {
+    if (!i.url || !i.title) continue;
+    const k = i.url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '');
+    byUrl.set(k, [...(byUrl.get(k) || []), i]);
+  }
+  const groups = [];
+  for (const list of byUrl.values()) {
+    const gs = [];
+    for (const i of list) {
+      const w = titleWords(i.title);
+      const g = gs.find((x) => x.some((y) => { const v = titleWords(y.title); return w.every((a) => v.includes(a)) || v.every((a) => w.includes(a)); }));
+      if (g) g.push(i); else gs.push([i]);
+    }
+    groups.push(...gs.filter((g) => g.length > 1));
+  }
+  return groups.sort((a, b) => a[0].title.localeCompare(b[0].title));
+}
+
+const origPost = (i) => (i.description || '').match(/Post originale:\s*(https?:\/\/\S+)/i)?.[1] || null;
+
+function renderDups() {
+  const groups = findDuplicates(state.all);
+  $('#dups-info').textContent = groups.length
+    ? `${groups.length} grupp${groups.length === 1 ? 'o' : 'i'} da controllare. Se sono contenuti diversi, lasciali come sono.`
+    : 'Nessun doppione trovato.';
+  $('#dups-list').innerHTML = groups.map((g) => `<section class="dup-group">
+    <h3>${esc(g[0].title)} · ${g.length} copie</h3>
+    <div class="dup-row">${g.map((i) => {
+      const src = imgFor(i), post = origPost(i);
+      const desc = (i.description || '').replace(/Post originale:\s*\S+/i, '').trim();
+      const extra = [
+        i.recipe && `Ricetta: ${i.recipe.ingredienti?.length || 0} ingredienti, ${i.recipe.passaggi?.length || 0} passaggi`,
+        i.note && `Nota: ${i.note.slice(0, 120)}`,
+        i.fatto && 'Segnato come fatto',
+      ].filter(Boolean);
+      return `<div class="dup-card" data-id="${i.id}">
+        ${src ? `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
+        <strong>${esc(i.title)}</strong>
+        <div>${catPill(i.category_id)} <span class="muted">${fmtDate(i.created_at)}</span></div>
+        ${desc ? `<p class="dup-desc">${esc(desc)}</p>` : ''}
+        ${extra.map((x) => `<p><b>${esc(x)}</b></p>`).join('')}
+        ${post ? `<a href="${esc(post)}" target="_blank" rel="noopener noreferrer">Vedi il post originale</a>` : ''}
+        <div class="row"><button class="btn small-btn" data-dup="open" type="button">Apri</button>
+        <button class="btn small-btn danger" data-dup="delete" type="button">Elimina</button></div>
+      </div>`;
+    }).join('')}</div>
+  </section>`).join('');
+}
+
+async function openDups() {
+  $('#dlg-more').close();
+  await signImages(findDuplicates(state.all).flat());
+  renderDups();
+  $('#dlg-dups').showModal();
+  $('#dlg-dups').scrollTop = 0;
+}
+
 // ---------- avvio ----------
 
 async function enterApp() {
@@ -1143,6 +1262,26 @@ function bindUi() {
 
   $('#btn-logout').onclick = async () => { $('#dlg-more').close(); await state.sb.auth.signOut(); state.all = []; show('login'); };
   $('#btn-more').onclick = () => $('#dlg-more').showModal();
+  $('#btn-dups').onclick = openDups;
+  $('#dups-list').onclick = (e) => {
+    const b = e.target.closest('[data-dup]'); if (!b) return;
+    const i = findItem(b.closest('.dup-card').dataset.id); if (!i) return;
+    if (b.dataset.dup === 'open') return openItem(i.id);
+    deleteItem(i, `Eliminare definitivamente questa copia di “${i.title}”? Le altre copie restano.` +
+      (origPost(i) ? ' Il link al suo post originale andrà perso.' : '') + (i.note ? ' Anche la sua nota andrà persa.' : ''));
+  };
+  $('#btn-backup').onclick = async (e) => {
+    const b = e.target, testo = b.textContent;
+    b.disabled = true;
+    try {
+      const r = await downloadBackup($('#backup-img').checked, (t) => { b.textContent = t; });
+      toast(`Copia pronta: ${r.contenuti} contenuti e ${r.immagini} immagini (${r.mb.toFixed(1).replace('.', ',')} MB).` +
+        (r.perse ? ` Immagini non lette: ${r.perse}.` : ''), 7000);
+    } catch (err) { toast('Copia non riuscita: ' + (err.message || err), 6000); }
+    b.disabled = false; b.textContent = testo;
+  };
+  const markFilters = () => $('#btn-filters').classList.toggle('on', !!(state.filterSource || state.filterDone));
+  $('#btn-filters').onclick = () => $('#btn-filters').setAttribute('aria-expanded', $('#filters').classList.toggle('open'));
   $('#btn-map').onclick = () => openMap();
   $('#map').onclick = (e) => { const b = e.target.closest('[data-open]'); if (b) { $('#dlg-map').close(); openItem(b.dataset.open); } };
   $('#btn-shop').onclick = async () => { state.shop = []; renderShopping(); $('#dlg-shop').showModal(); await loadShopping(); renderShopping(); };
@@ -1188,7 +1327,7 @@ function bindUi() {
   const base = location.origin + location.pathname;
   bm.href = `javascript:(function(){window.open('${base}?url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title),'_blank')})()`;
   bm.onclick = (e) => { e.preventDefault(); toast('Trascina il pulsante nella barra dei preferiti, non cliccarlo qui.', 4000); };
-  $('#filter-done').onchange = (e) => { state.filterDone = e.target.value; render(); };
+  $('#filter-done').onchange = (e) => { state.filterDone = e.target.value; markFilters(); render(); };
   $('#share-open').onclick = () => enterApp();
 
   const dz = $('#add-form .dropzone');
@@ -1249,7 +1388,7 @@ function bindUi() {
     state.filterCat = b.dataset.cat === '' ? null : b.dataset.cat;
     await runSearch(); render();
   };
-  $('#filter-source').onchange = async (e) => { state.filterSource = e.target.value; await runSearch(); render(); };
+  $('#filter-source').onchange = async (e) => { state.filterSource = e.target.value; markFilters(); await runSearch(); render(); };
   let t;
   $('#search').oninput = (e) => {
     $('#search-clear').hidden = !e.target.value;
