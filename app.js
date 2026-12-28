@@ -5,7 +5,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 
 const cfg = window.ALBO_CONFIG || {};
 const $ = (s, el = document) => el.querySelector(s);
-const ITEM_COLS = 'id,url,title,description,note,author,source,image_url,image_path,category_id,category_locked,topics,recipe,ocr_text,fatto,luogo,lat,lon,ver,status,status_note,created_at';
+const ITEM_COLS = 'id,url,title,description,note,author,source,image_url,image_path,category_id,category_locked,topics,recipe,ocr_text,fatto,luogo,lat,lon,ver,sottocategoria,status,status_note,created_at';
 const BUCKET = 'anteprime';
 
 const SOURCE_LABEL = {
@@ -35,6 +35,8 @@ const state = {
   results: null,    // risultati della ricerca (null = nessuna ricerca)
   categories: [],
   filterCat: null,  // null = tutte, 'none' = senza categoria, altrimenti id
+  filterSub: null,  // sottocategoria scelta ('' = senza sottocategoria)
+  sort: '',         // '' più recenti, 'az' alfabetico, 'veloci' ricette più rapide
   filterSource: '',
   filterDone: '',   // '' tutti, 'todo' da fare, 'done' fatti
   related: [],      // risultati collegati (ricerca per significato)
@@ -361,6 +363,13 @@ async function ocrItem(item) {
 // 3) cerca i luoghi per la mappa nei contenuti salvati prima di questa funzione.
 let bgRunning = false;
 const bgFailed = new Set();
+// Descrizione in inglese? Conto le paroline tipiche delle due lingue, senza guardare i link.
+export function inInglese(d) {
+  const t = (d || '').replace(/https?:\S+/g, '');
+  const en = (t.match(/\b(the|and|with|for|your|that|of|to|is|from|this|on|in|by|how|you|are)\b/gi) || []).length;
+  const it = (t.match(/(?<![\p{L}])(il|lo|la|le|gli|i|di|che|e|per|con|un|una|del|della|dei|delle|nel|da|al|alla|sono|è)(?![\p{L}])/giu) || []).length;
+  return en >= 2 && en > it;
+}
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 async function runOcrQueue() {
   if (!IS_PC || bgRunning || !state.user) return;
@@ -374,7 +383,10 @@ async function runOcrQueue() {
       const pend = state.all.filter((i) => i.status === 'in_attesa' && Date.now() - new Date(i.created_at) > 60000 && !bgFailed.has('p' + i.id));
       const ocr = state.all.filter((i) => i.image_path && i.ocr_text == null && !bgFailed.has('o' + i.id));
       const old = state.all.filter((i) => (i.ver || 1) < 2 && i.status !== 'in_attesa' && !bgFailed.has('l' + i.id));
-      const trad = state.all.filter((i) => i.recipe?.da_tradurre && !bgFailed.has('t' + i.id));
+      const ric = state.all.filter((i) => i.recipe?.da_tradurre && !bgFailed.has('t' + i.id));
+      // ver 3 = descrizione già tradotta
+      const desc = state.all.filter((i) => i.ver === 2 && i.status !== 'in_attesa' && !bgFailed.has('t' + i.id) && inInglese(i.description));
+      const trad = ric.length ? ric : desc;
       if (pend.length) {
         info(`Completo i contenuti in attesa… (${pend.length} da fare)`);
         const it = pend[0];
@@ -385,12 +397,12 @@ async function runOcrQueue() {
         const it = ocr[0];
         try { await ocrItem(it); done++; } catch (e) { console.warn('OCR', e); bgFailed.add('o' + it.id); }
       } else if (trad.length) {
-        info(`Traduco le ricette in italiano… (${trad.length} da fare)`);
+        info(`Traduco le ${ric.length ? 'ricette' : 'descrizioni'} in italiano… (${trad.length} da fare)`);
         const it = trad[0];
         let pausa = 7000; // limiti gratuiti di Groq: poche richieste al minuto
         try {
-          const r = await processItem(it.id, { translate: true });
-          if (!r.skipped) { Object.assign(it, r.item); done++; limiti = 0; }
+          const r = await processItem(it.id, ric.length ? { translate: true } : { descrizione: true });
+          if (!r.skipped) { Object.assign(it, r.item); done++; limiti = 0; if (!ric.length && it.ver !== 3) bgFailed.add('t' + it.id); }
           else if (/limite gratuito/.test(r.motivo || '')) {
             // limite al minuto: aspetto e riprovo. Se continua è quello del giorno: mi fermo fino alla prossima apertura.
             if (++limiti <= 3) { info('Traduzioni in pausa per un minuto (limite gratuito dell’IA)…'); pausa = 65000; }
@@ -415,9 +427,30 @@ async function runOcrQueue() {
 // ---------- disegno della pagina ----------
 
 const doneOk = (i) => !state.filterDone || (state.filterDone === 'done' ? i.fatto : !i.fatto);
+// minuti di una ricetta: "1 h 15 min" -> 75 (se manca il totale, preparazione + cottura)
+export function recipeMinutes(r) {
+  const min = (t) => {
+    const h = /([\d.,]+)\s*(?:h|or[ae])/i.exec(t || ''), m = /(\d+)\s*min/i.exec(t || '');
+    return h || m ? (h ? parseFloat(h[1].replace(',', '.')) * 60 : 0) + (m ? +m[1] : 0) : null;
+  };
+  if (!r) return Infinity;
+  const tot = min(r.tempo_totale), p = min(r.tempo_preparazione), c = min(r.tempo_cottura);
+  return tot ?? (p != null || c != null ? (p || 0) + (c || 0) : Infinity);
+}
+function sortItems(items) {
+  if (state.sort === 'az') return [...items].sort((a, b) => titleOf(a).localeCompare(titleOf(b), 'it', { sensitivity: 'base', numeric: true }));
+  if (state.sort === 'veloci') {
+    const t = new Map(items.map((i) => [i.id, recipeMinutes(i.recipe)]));
+    return [...items].filter((i) => i.recipe).sort((a, b) => (t.get(a.id) === t.get(b.id) ? 0 : t.get(a.id) - t.get(b.id)));
+  }
+  return items; // già in ordine: dal più recente, oppure per pertinenza se stai cercando
+}
+const subOk = (i) => state.filterSub === null || (i.sottocategoria || '') === state.filterSub;
+const subsOf = (catId) => [...new Set(state.all.filter((i) => i.category_id === catId && i.sottocategoria).map((i) => i.sottocategoria))].sort((a, b) => a.localeCompare(b, 'it'));
+
 function visibleItems() {
-  if (state.results) return state.results.filter(doneOk);
-  return state.all.filter((i) =>
+  if (state.results) return state.results.filter((i) => doneOk(i) && subOk(i));
+  return state.all.filter((i) => subOk(i) &&
     (state.filterCat === null || (state.filterCat === 'none' ? !i.category_id : i.category_id === state.filterCat)) &&
     (!state.filterSource || i.source === state.filterSource) && doneOk(i));
 }
@@ -431,7 +464,7 @@ function rediscoverItem() {
 }
 function renderRediscover() {
   const el = $('#rediscover');
-  const plain = !state.results && state.filterCat === null && !state.filterSource && !state.filterDone;
+  const plain = !state.results && !state.sort && state.filterCat === null && !state.filterSource && !state.filterDone;
   const i = plain ? rediscoverItem() : null;
   if (!i) { el.hidden = true; return; }
   const src = imgFor(i);
@@ -470,10 +503,22 @@ function render() {
     state.categories.map((c) => chip(c.id, c.name, counts.get(c.id) || 0, catHue(c.name))).join('') +
     (none ? chip('none', 'Senza categoria', none, 220) : '');
 
+  // seconda riga: le sottocategorie della categoria scelta
+  const subs = state.filterCat && state.filterCat !== 'none' ? subsOf(state.filterCat) : [];
+  if (state.filterSub !== null && state.filterSub !== '' && !subs.includes(state.filterSub)) state.filterSub = null;
+  $('#sub-chips').hidden = !subs.length;
+  if (subs.length) {
+    const inCat = state.all.filter((i) => i.category_id === state.filterCat);
+    const n = (s) => inCat.filter((i) => (i.sottocategoria || '') === s).length;
+    const sc = (s, label, q) => `<button class="chip ${state.filterSub === s ? 'active' : ''}" type="button" data-sub="${s === null ? '*' : esc(s)}" style="--hue:${catHue(catName(state.filterCat))}" aria-pressed="${state.filterSub === s}">${esc(label)}<span class="count">${q}</span></button>`;
+    $('#sub-chips').innerHTML = sc(null, 'Tutto', inCat.length) + subs.map((s) => sc(s, s, n(s))).join('') + (n('') ? sc('', 'Altro', n('')) : '');
+  }
+  $('#sort').options[0].textContent = state.results ? 'Più pertinenti' : 'Più recenti';
+
   renderRediscover();
-  const items = visibleItems();
+  const items = sortItems(visibleItems());
   $('#list-info').textContent = state.results ? `${items.length} risultat${items.length === 1 ? 'o' : 'i'} per “${state.query.trim()}”` : '';
-  const related = state.results ? state.related.filter(doneOk) : [];
+  const related = state.results ? sortItems(state.related.filter((i) => doneOk(i) && subOk(i))) : [];
   $('#list').innerHTML = (items.length || related.length ? items.map(cardHtml).join('') : emptyHtml()) +
     (related.length ? `<div class="related-head">${icon('spark')}Collegati alla tua ricerca</div>` + related.map(cardHtml).join('') : '');
   const all = items.concat(related);
@@ -488,7 +533,7 @@ function render() {
 }
 
 function emptyHtml() {
-  const filtered = state.results || state.filterCat !== null || state.filterSource;
+  const filtered = state.results || state.filterCat !== null || state.filterSource || state.filterDone || state.sort;
   return `<div class="empty-state">
     <div class="stack" aria-hidden="true"><span></span><span></span><span></span></div>
     <h3>${filtered ? 'Nessun risultato' : 'Il tuo Albo è pronto'}</h3>
@@ -641,6 +686,7 @@ async function openItem(id) {
     ${topics.length ? `<div class="section"><h4>Argomenti</h4><div class="topics">${topics.map((t) => `<span>${esc(t)}</span>`).join('')}</div></div>` : ''}
     <div class="section">
       <label class="field">Categoria <select id="item-cat">${opts}</select></label>
+      ${i.category_id ? `<label class="field">Sottocategoria <select id="item-sub"><option value="">Nessuna</option>${subsOf(i.category_id).map((s) => `<option ${s === i.sottocategoria ? 'selected' : ''}>${esc(s)}</option>`).join('')}<option value="+">+ Nuova sottocategoria…</option></select></label>` : ''}
       ${i.category_locked ? '<p class="muted small" style="margin-top:-6px">Scelta a mano: Albo non la cambierà.</p>' : ''}
       <label class="field">Note<textarea id="item-note" rows="3" placeholder="Aggiungi un appunto, o incolla una ricetta da un commento">${esc(i.note || '')}</textarea></label>
     </div>
@@ -657,10 +703,22 @@ async function openItem(id) {
 
   $('#item-cat').onchange = async (e) => {
     const category_id = e.target.value || null;
-    const { error } = await state.sb.from('items').update({ category_id, category_locked: true }).eq('id', i.id);
+    const { error } = await state.sb.from('items').update({ category_id, category_locked: true, ...(category_id !== i.category_id && { sottocategoria: null }) }).eq('id', i.id);
     if (error) return toast('Errore: ' + error.message);
     toast('Spostato in “' + catName(category_id) + '”');
     if (isRecipeCat(category_id) && !i.recipe) { toast('Estraggo la ricetta…', 8000); try { await processItem(i.id, { recat: true }); } catch { /* */ } }
+    await refresh(); openItem(i.id);
+  };
+  if ($('#item-sub')) $('#item-sub').onchange = async (e) => {
+    let s = e.target.value || null;
+    if (s === '+') {
+      s = (prompt('Nome della nuova sottocategoria:') || '').trim().slice(0, 40);
+      if (!s) { e.target.value = i.sottocategoria || ''; return; }
+      s = subsOf(i.category_id).find((x) => x.toLowerCase() === s.toLowerCase()) || s;
+    }
+    const { error } = await state.sb.from('items').update({ sottocategoria: s }).eq('id', i.id);
+    if (error) return toast('Errore: ' + error.message);
+    toast(s ? `Spostato in “${s}”` : 'Sottocategoria tolta');
     await refresh(); openItem(i.id);
   };
   $('#item-save-note').onclick = async () => {
@@ -829,9 +887,10 @@ function renderShareCats(saved) {
     if (!cat) return;
     for (const r of saved) {
       // "bloccata": l'IA non la cambierà più
-      const { error } = await state.sb.from('items').update({ category_id: id, category_locked: true }).eq('id', r.item.id);
+      const sottocategoria = r.item.category_id === id ? r.item.sottocategoria || null : null;
+      const { error } = await state.sb.from('items').update({ category_id: id, category_locked: true, sottocategoria }).eq('id', r.item.id);
       if (error) return toast('Errore: ' + error.message);
-      Object.assign(r.item, { category_id: id, category_locked: true });
+      Object.assign(r.item, { category_id: id, category_locked: true, sottocategoria });
       r.category = cat.name;
     }
     $('#share-status').textContent = `Spostato in “${cat.name}” ✓`;
@@ -1136,7 +1195,7 @@ async function readAll(table, cols) {
 async function downloadBackup(withImages, onStep) {
   onStep('Leggo i contenuti…');
   const [contenuti, categorie, spesa] = await Promise.all([
-    readAll('items', ITEM_COLS + ',extracted_text'), readAll('categories', 'id,name,keywords'), readAll('shopping_items', '*'),
+    readAll('items', ITEM_COLS + ',extracted_text,descrizione_originale'), readAll('categories', 'id,name,keywords'), readAll('shopping_items', '*'),
   ]);
   const testa = JSON.stringify({ app: 'albo', versione: 1, creata: new Date().toISOString(), categorie, lista_spesa: spesa, contenuti });
   const parti = [testa.slice(0, -1), ',"immagini":{'];
@@ -1386,8 +1445,17 @@ function bindUi() {
     const b = e.target.closest('.chip');
     if (!b) return;
     state.filterCat = b.dataset.cat === '' ? null : b.dataset.cat;
+    state.filterSub = null;
+    $('#sub-chips').scrollLeft = 0;
     await runSearch(); render();
   };
+  $('#sub-chips').onclick = (e) => {
+    const b = e.target.closest('.chip');
+    if (!b) return;
+    state.filterSub = b.dataset.sub === '*' ? null : b.dataset.sub;
+    render();
+  };
+  $('#sort').onchange = (e) => { state.sort = e.target.value; render(); };
   $('#filter-source').onchange = async (e) => { state.filterSource = e.target.value; markFilters(); await runSearch(); render(); };
   let t;
   $('#search').oninput = (e) => {

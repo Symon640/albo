@@ -1,6 +1,6 @@
 // Rende Albo installabile e fa aprire subito l'interfaccia.
 // I dati arrivano sempre freschi da Supabase: qui si conservano solo i file dell'app.
-const CACHE = 'albo-v10';
+const CACHE = 'albo-v11';
 const SHARE_CACHE = 'albo-share'; // condivisioni in arrivo dal menu Condividi
 const FILES = ['./', './index.html', './style.css', './app.js', './config.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 
@@ -39,7 +39,7 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return; // Supabase: sempre in rete
   // Prima la rete (così vedi subito gli aggiornamenti), poi la copia salvata se sei offline.
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: 'no-cache' }) // chiede sempre se c'è una versione nuova
       .then((res) => {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(e.request, copy));

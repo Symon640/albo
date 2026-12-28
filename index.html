@@ -124,9 +124,20 @@
           </select>
         </label>
       </div>
+      <nav id="sub-chips" class="chips sub-chips" aria-label="Sottocategorie" hidden></nav>
     </header>
     <main>
-      <p id="list-info" class="list-info" role="status"></p>
+      <div class="list-bar">
+        <p id="list-info" class="list-info" role="status"></p>
+        <label class="source-select sort-select">
+          <span class="sr-only">Ordina per</span>
+          <select id="sort">
+            <option value="">Più recenti</option>
+            <option value="az">Dalla A alla Z</option>
+            <option value="veloci">Ricette più veloci</option>
+          </select>
+        </label>
+      </div>
       <p id="ocr-info" class="ocr-info" role="status" hidden></p>
       <section id="rediscover" class="rediscover" hidden></section>
       <div id="list" class="grid"></div>

@@ -249,7 +249,12 @@ textarea { resize: vertical; }
 /* ---------- elenco a mosaico ---------- */
 main { padding: 18px 20px 110px; max-width: 1280px; margin: 0 auto; }
 .list-info { color: var(--muted); margin: 0 0 14px; font-size: .95rem; }
-.list-info:empty { display: none; }
+.list-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; }
+.list-bar .list-info { margin: 0; }
+.list-bar .sort-select { padding: 0; margin-left: auto; }
+.sub-chips { max-width: 1280px; margin: 0 auto; padding-top: 0; }
+.sub-chips .chip { min-height: 32px; font-size: .82rem; background: transparent; }
+.sub-chips .chip.active { background: hsl(var(--hue) var(--tint-bg-s) var(--tint-bg-l)); }
 .ocr-info { display: inline-flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--ink-2); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; margin: 0 0 14px; }
 .ocr-info::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--primary); border-right-color: transparent; animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -388,6 +393,9 @@ dialog::backdrop { background: rgba(20, 21, 31, .45); backdrop-filter: blur(3px)
   .filters { flex-wrap: wrap; gap: 0 8px; }
   .filters .chips { flex: 1 0 100%; min-width: 0; }
   .filters .chip { min-height: 40px; }
+  .sub-chips .chip { min-height: 38px; }
+  .list-bar { margin-bottom: 10px; }
+  .list-bar .sort-select select { min-height: 38px; }
   .filters .source-select { display: none; flex: 1; }
   .filters.open .source-select { display: block; }
   .source-select select { width: 100%; min-height: 40px; }
